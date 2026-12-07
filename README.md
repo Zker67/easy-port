@@ -31,7 +31,7 @@
 | 前端 | React 19 + TypeScript + Vite | 桌面端 WebView 界面 |
 | 样式 | Tailwind CSS 4 + shadcn/ui | 组件与设计系统 |
 | 状态 | Zustand（客户端）+ TanStack Query（隧道状态轮询） | 客户端 UI 状态与 Go 侧数据分离 |
-| 桌面容器 | MyGo 1.0.0-beta.2 | 窗口（系统标题栏按钮）、Go ↔ TypeScript 绑定、开机自启、剪贴板、打包 |
+| 桌面容器 | MyGo 1.0.0-beta.4 | 窗口（系统标题栏按钮）、Go ↔ TypeScript 绑定、开机自启、剪贴板、打包 |
 | 后端 | Go 1.27 | 子进程生命周期管理、stderr 解析、Job Object 兜底 |
 | Web 控制台 | Go `net/http`（进程内）+ Preact | 手机端远程开关映射，独立打包为 11.6 KB gzip |
 | 穿透引擎 | cloudflared Quick Tunnel | 免服务器、免注册，自动分配 `*.trycloudflare.com` 域名 |

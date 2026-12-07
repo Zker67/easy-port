@@ -3,7 +3,7 @@ module github.com/Zker67/easy-port
 go 1.27.4
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.2
+	github.com/egoist/mygo v1.0.0-beta.4
 	github.com/klauspost/compress v1.18.6
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.50.0

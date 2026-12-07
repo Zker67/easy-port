@@ -56,7 +56,7 @@ Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口�
 
 ## 技术栈
 
-React 19 + TypeScript + Vite + Tailwind CSS 4 + shadcn/ui + Zustand + TanStack Query，桌面容器 MyGo 1.0.0-beta.2（Go 1.27），包管理器 Bun。完整选型表见 [README.md](./README.md#技术选型)。
+React 19 + TypeScript + Vite + Tailwind CSS 4 + shadcn/ui + Zustand + TanStack Query，桌面容器 MyGo 1.0.0-beta.4（Go 1.27），包管理器 Bun。完整选型表见 [README.md](./README.md#技术选型)。
 
 MyGo 仍是 beta：版本锁定在 `go.mod` 与 `package.json`（`mygo-runtime` / `mygo-cli`），升级单独评估，不随手 `go get -u`。
 
