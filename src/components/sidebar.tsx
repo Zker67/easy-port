@@ -2,8 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   History,
   MonitorSmartphone,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plug,
   Settings,
   Waypoints,
@@ -25,6 +23,8 @@ const ITEMS: {
   label: string;
   icon: typeof Waypoints;
   hint: string;
+  /** 放在左下角的底部组，与 vibe-atlas 一致 */
+  bottom?: true;
 }[] = [
   {
     id: "mappings",
@@ -55,6 +55,7 @@ const ITEMS: {
     label: "设置",
     icon: Settings,
     hint: "开机自启等应用级选项",
+    bottom: true,
   },
 ];
 
@@ -64,7 +65,7 @@ const ITEMS: {
  * 见 AGENTS.md 不变量 7：不用原生控件，这里用按钮 + tablist 语义自建，
  * 焦点态与配色全部走主题 token。
  *
- * 三种收起方式并存：底部按钮、拖拽右边缘、以及拖拽后自动吸附。
+ * 三种收起方式并存：顶栏按钮（titlebar.tsx，与 vibe-atlas 一致）、拖拽右边缘、以及拖拽后自动吸附。
  * 收起状态存在 localStorage，跨重启保留——否则每次启动都要重新收一遍。
  */
 export function Sidebar({
@@ -130,6 +131,80 @@ export function Sidebar({
   // 拖拽过程中提前按最终形态渲染，让用户看到「松手会变成什么样」
   const showLabels = dragging ? width >= SIDEBAR_SNAP_WIDTH : !collapsed;
 
+  function renderItem({ id, label, icon: Icon, hint }: (typeof ITEMS)[number]) {
+    const active = page === id;
+    const showBadge = id === "mappings" && activeCount > 0;
+    return (
+      // 角标在按钮内部，不能自己当触发器（会嵌套可交互元素），
+      // 因此把数量说明并进整个导航项的提示里
+      <Hint
+        key={id}
+        side="right"
+        label={
+          <span>
+            {/* 收起后 tooltip 是唯一能知道图标含义的地方，
+                因此把名称提到最前面加重，说明退居第二行 */}
+            {!showLabels && (
+              <span className="mb-0.5 block font-medium">{label}</span>
+            )}
+            {showBadge
+              ? `${hint}（当前 ${activeCount} 条正在运行，关闭应用会让这些链接立即失效）`
+              : hint}
+          </span>
+        }
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={active}
+          onClick={() => onChange(id)}
+          className={cn(
+            "flex items-center gap-2.5 rounded-lg py-2 text-sm transition-colors outline-none",
+            "focus-visible:ring-2 focus-visible:ring-ring",
+            // 收起态图标居中；展开态左对齐
+            showLabels ? "px-3" : "justify-center px-0",
+            active
+              ? "bg-primary text-primary-foreground"
+              : "text-muted-foreground hover:bg-accent hover:text-foreground",
+          )}
+        >
+          <span className="relative shrink-0">
+            <Icon className="size-4" />
+            {/* 收起后没地方放角标，改成图标右上角的小圆点，
+                否则「有几条在跑」这个信息在图标态会完全消失 */}
+            {showBadge && !showLabels && (
+              <span
+                className={cn(
+                  "absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2",
+                  active
+                    ? "bg-primary-foreground ring-primary"
+                    : "bg-primary ring-card",
+                )}
+              />
+            )}
+          </span>
+          {showLabels && (
+            <>
+              <span className="flex-1 truncate text-left">{label}</span>
+              {showBadge && (
+                <span
+                  className={cn(
+                    "min-w-5 rounded-full px-1.5 py-0.5 text-center text-[11px] leading-none",
+                    active
+                      ? "bg-primary-foreground/20 text-primary-foreground"
+                      : "bg-primary/15 text-primary",
+                  )}
+                >
+                  {activeCount}
+                </span>
+              )}
+            </>
+          )}
+        </button>
+      </Hint>
+    );
+  }
+
   return (
     <div
       className="relative shrink-0"
@@ -145,101 +220,11 @@ export function Sidebar({
         aria-label="主导航"
         className="flex h-full flex-col gap-1 overflow-hidden border-r border-border bg-card/40 p-2"
       >
-        {ITEMS.map(({ id, label, icon: Icon, hint }) => {
-          const active = page === id;
-          const showBadge = id === "mappings" && activeCount > 0;
-          return (
-            // 角标在按钮内部，不能自己当触发器（会嵌套可交互元素），
-            // 因此把数量说明并进整个导航项的提示里
-            <Hint
-              key={id}
-              side="right"
-              label={
-                <span>
-                  {/* 收起后 tooltip 是唯一能知道图标含义的地方，
-                      因此把名称提到最前面加重，说明退居第二行 */}
-                  {!showLabels && (
-                    <span className="mb-0.5 block font-medium">{label}</span>
-                  )}
-                  {showBadge ? `${hint}（当前 ${activeCount} 条正在运行）` : hint}
-                </span>
-              }
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onChange(id)}
-                className={cn(
-                  "flex items-center gap-2.5 rounded-lg py-2 text-sm transition-colors outline-none",
-                  "focus-visible:ring-2 focus-visible:ring-ring",
-                  // 收起态图标居中；展开态左对齐
-                  showLabels ? "px-3" : "justify-center px-0",
-                  active
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
-              >
-                <span className="relative shrink-0">
-                  <Icon className="size-4" />
-                  {/* 收起后没地方放角标，改成图标右上角的小圆点，
-                      否则「有几条在跑」这个信息在图标态会完全消失 */}
-                  {showBadge && !showLabels && (
-                    <span
-                      className={cn(
-                        "absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2",
-                        active
-                          ? "bg-primary-foreground ring-primary"
-                          : "bg-primary ring-card",
-                      )}
-                    />
-                  )}
-                </span>
-                {showLabels && (
-                  <>
-                    <span className="flex-1 truncate text-left">{label}</span>
-                    {showBadge && (
-                      <span
-                        className={cn(
-                          "min-w-5 rounded-full px-1.5 py-0.5 text-center text-[11px] leading-none",
-                          active
-                            ? "bg-primary-foreground/20 text-primary-foreground"
-                            : "bg-primary/15 text-primary",
-                        )}
-                      >
-                        {activeCount}
-                      </span>
-                    )}
-                  </>
-                )}
-              </button>
-            </Hint>
-          );
-        })}
+        {ITEMS.filter((item) => !item.bottom).map(renderItem)}
 
-        {/* 收起 / 展开按钮固定在底部，不与导航项混在一起 */}
-        <div className="mt-auto">
-          <Hint side="right" label={collapsed ? "展开侧栏" : "收起侧栏"}>
-            <button
-              type="button"
-              onClick={toggle}
-              aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
-              aria-expanded={!collapsed}
-              className={cn(
-                "flex w-full items-center gap-2.5 rounded-lg py-2 text-sm transition-colors outline-none",
-                "text-muted-foreground hover:bg-accent hover:text-foreground",
-                "focus-visible:ring-2 focus-visible:ring-ring",
-                showLabels ? "px-3" : "justify-center px-0",
-              )}
-            >
-              {collapsed ? (
-                <PanelLeftOpen className="size-4 shrink-0" />
-              ) : (
-                <PanelLeftClose className="size-4 shrink-0" />
-              )}
-              {showLabels && <span className="truncate">收起</span>}
-            </button>
-          </Hint>
+        {/* 左下角底部组：设置，用分隔线和上面的导航分开 */}
+        <div className="-mx-2 mt-auto flex flex-col gap-1 border-t border-border px-2 pt-2">
+          {ITEMS.filter((item) => item.bottom).map(renderItem)}
         </div>
       </nav>
 

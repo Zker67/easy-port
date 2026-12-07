@@ -8,6 +8,8 @@
  *   bun scripts/fetch-cloudflared.mjs          # 下载最新版
  *   bun scripts/fetch-cloudflared.mjs 2026.9.0 # 指定版本
  *   bun scripts/fetch-cloudflared.mjs --local  # 从本机已安装的 cloudflared 复制
+ *
+ * 拿到原始二进制后接着压成 .zst（scripts/pack-engine.mjs），编进程序的是压缩版。
  */
 import { execFileSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, copyFileSync } from "node:fs";
@@ -15,6 +17,8 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+
+import { packEngines } from "./pack-engine.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BIN_DIR = join(ROOT, "binaries");
@@ -72,7 +76,9 @@ async function main() {
   console.log(`已保存：${target}`);
 }
 
-main().catch((e) => {
-  console.error(String(e.message ?? e));
-  process.exit(1);
-});
+main()
+  .then(packEngines)
+  .catch((e) => {
+    console.error(String(e.message ?? e));
+    process.exit(1);
+  });

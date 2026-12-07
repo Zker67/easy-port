@@ -58,8 +58,24 @@ Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册
 | `version` | - | `string` | 应用版本号，取自 `mygo.config.ts` |
 | `openAtLogin` | - | `boolean` | 是否已设置开机自启 |
 | `setOpenAtLogin` | `on` | - | 开启 / 关闭开机自启（当前用户的 Run 项）；开发版拒绝 |
+| `theme` | - | `"system" \| "light" \| "dark"` | 当前外观，未设置过为 `system` |
+| `setTheme` | `theme` | - | 切换外观并落盘（`mygo.Theme.SetSource`）；页面经 `prefers-color-scheme` 跟随 |
 | `openExternal` | `url` | - | 默认浏览器打开链接；只放行 `http` / `https` |
 | `copyText` | `text` | - | 写入剪贴板 |
+
+### `Updates`（检查更新与自动更新，`updates.go`）
+
+| 方法 | 参数 | 返回 | 职责 |
+|---|---|---|---|
+| `state` | - | `UpdateState` | 当前更新状态 |
+| `check` | - | `UpdateState` | 立即检查一次；失败时错误文本说明原因（404 / 限流 / 5xx / 超时 / 签名） |
+| `install` | - | - | 下载找到的新版本，立即返回；进度经事件推送，装好后 `App.Relaunch` 重启 |
+| `schedule` | - | `UpdateSchedule` | 自动检查方式与间隔 |
+| `setSchedule` | `check`, `hours` | `UpdateSchedule` | `check` 为 `off` / `launch` / `interval`，`hours` 只能是 1 / 6 / 24；存进 `state.json` 的 `prefs` |
+
+事件 `updateChanged`（`UpdateState`）在检查、下载进度、重启、失败的每一步广播。
+`UpdateState`：`{ version, enabled, phase: "idle" | "checking" | "available" | "downloading" | "restarting" | "failed", available, progress, error }`。
+`enabled` 为 `false` 时（开发版、不带签名打包、程序所在文件夹不可写）不检查。
 
 ### 错误处理
 
@@ -249,6 +265,11 @@ Go 侧结构体用 camelCase 的 `json` 标签；状态是 `{ kind, message? }`�
     "label": "家里的电脑",
     "tokenHash": "$argon2id$v=19$...",  // 只存哈希，绝不存明文
     "autoStart": false
+  },
+  "prefs": {               // 应用级偏好；缺这一段也能读，各项缺省按默认
+    "theme": "dark",                // 外观：system / light / dark，缺省 system
+    "updateCheck": "launch",        // 自动检查更新：off / launch / interval，缺省 launch
+    "updateInterval": 24            // 定时检查的间隔小时：1 / 6 / 24，缺省 24
   }
 }
 ```

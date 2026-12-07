@@ -115,7 +115,8 @@
   .app-titlebar {
     --app-region: drag;
     height: var(--mygo-titlebar-height, 40px);
-    padding-left: max(0.75rem, var(--mygo-titlebar-inset-left, 0px));
+    /* 左距由标题栏左段自己给，好与侧栏同宽对齐 */
+    padding-left: var(--mygo-titlebar-inset-left, 0px);
     padding-right: var(--mygo-titlebar-inset-right, 0px);
   }
 

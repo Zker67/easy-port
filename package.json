@@ -1,14 +1,14 @@
 {
   "name": "easy-port",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
-    "dev": "mygo dev",
+    "dev": "bun scripts/pack-engine.mjs && mygo dev",
     "build": "mygo build",
     "generate": "mygo generate",
     "dev:ui": "vite",
-    "build:ui": "tsc --noEmit && vite build && bun run build:console",
+    "build:ui": "bun scripts/pack-engine.mjs && tsc --noEmit && vite build && bun run build:console",
     "build:console": "vite build --config vite.web.config.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --ignore-pattern dist-web ."

@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/Zker67/easy-port/internal/store"
 	"github.com/Zker67/easy-port/internal/tunnel"
 	"github.com/Zker67/easy-port/internal/web"
 )
@@ -126,7 +127,7 @@ func (w *WebConsole) Restore() bool { return w.a.console.Restore() }
 func (w *WebConsole) Stop() { w.a.console.Stop() }
 
 // System 是原本由 Tauri 插件提供的系统能力。
-type System struct{}
+type System struct{ a *app }
 
 // Version 返回应用版本号。
 func (System) Version() string { return mygo.App.Version() }
@@ -146,6 +147,29 @@ func (System) SetOpenAtLogin(on bool) error {
 		return errors.New("设置开机自启失败：" + err.Error())
 	}
 	return nil
+}
+
+// Theme 返回外观：system / light / dark，未设置过时为 system。
+func (s System) Theme() string { return normalizeTheme(s.a.registry.Prefs().Theme) }
+
+// SetTheme 切换外观并落盘。页面经 prefers-color-scheme 跟随，系统窗口按钮也一起变。
+func (s System) SetTheme(theme string) error {
+	if normalizeTheme(theme) != theme {
+		return errors.New("未知的外观：" + theme)
+	}
+	mygo.Theme.SetSource(mygo.ThemeSource(theme))
+	s.a.registry.UpdatePrefs(func(p *store.Prefs) { p.Theme = theme })
+	return nil
+}
+
+// normalizeTheme 把落盘值收敛到三种外观之一，认不出的一律按跟随系统处理。
+func normalizeTheme(theme string) string {
+	switch theme {
+	case string(mygo.ThemeLight), string(mygo.ThemeDark):
+		return theme
+	default:
+		return string(mygo.ThemeSystem)
+	}
 }
 
 // OpenExternal 用默认浏览器打开链接。只放行 http / https——外部输入在边界处校验。

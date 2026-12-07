@@ -65,6 +65,25 @@ func Test隧道变动不会抹掉web控制台配置(t *testing.T) {
 	}
 }
 
+func Test偏好跨重启保留且不被隧道落盘冲掉(t *testing.T) {
+	dir := t.TempDir()
+	r := newTestRegistry(t, dir)
+	if got := r.Prefs(); got != (store.Prefs{}) {
+		t.Fatalf("新配置不该带偏好，得到 %+v", got)
+	}
+	r.UpdatePrefs(func(p *store.Prefs) {
+		p.Theme, p.UpdateCheck, p.UpdateInterval = "dark", "interval", 6
+	})
+
+	addStopped(r, 3000, "2026-01-01T00:00:00Z")
+	r.persist()
+
+	want := store.Prefs{Theme: "dark", UpdateCheck: "interval", UpdateInterval: 6}
+	if got := newTestRegistry(t, dir).Prefs(); got != want {
+		t.Fatalf("偏好没有跨重启保留：%+v", got)
+	}
+}
+
 func Test标签去重裁空白且可跨端口聚合(t *testing.T) {
 	dir := t.TempDir()
 	r := newTestRegistry(t, dir)

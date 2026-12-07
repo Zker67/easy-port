@@ -99,6 +99,8 @@ type Registry struct {
 	// web 是 Web 控制台的落盘配置。注册表不管理它，只是在重写整个 state.json 时
 	// 原样带上，避免把别人的那一段抹掉。由上层通过 SetWebSnapshot 更新。
 	web store.WebConsole
+	// prefs 是应用级偏好，与 web 同理：只为重写 state.json 时原样带上。
+	prefs store.Prefs
 
 	// saveMu 串行化落盘，保证后取的快照后写，不会被旧快照覆盖。
 	saveMu sync.Mutex
@@ -119,6 +121,7 @@ func NewRegistry(s *store.Store, p Provider) (*Registry, string) {
 		entries:      make(map[string]*entry, len(st.Tunnels)),
 		totalCreated: st.TotalCreated,
 		web:          st.Web,
+		prefs:        st.Prefs,
 		store:        s,
 		provider:     p,
 		isListening:  isPortListening,
@@ -185,7 +188,8 @@ func (r *Registry) snapshotLocked() store.State {
 		Tunnels:      make([]store.Tunnel, 0, len(items)),
 		// 注册表不拥有这一段，但 Save 会重写整个文件——
 		// 必须原样带上，否则每次隧道变动都会把 Web 控制台的配置抹掉。
-		Web: r.web,
+		Web:   r.web,
+		Prefs: r.prefs,
 	}
 	for _, e := range items {
 		st.Tunnels = append(st.Tunnels, store.Tunnel{
@@ -256,6 +260,21 @@ func (r *Registry) WebSnapshot() store.WebConsole {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.web
+}
+
+// UpdatePrefs 修改随快照一起落盘的应用级偏好，并立即写盘。理由同 SetWebSnapshot。
+func (r *Registry) UpdatePrefs(change func(*store.Prefs)) {
+	r.mu.Lock()
+	change(&r.prefs)
+	r.mu.Unlock()
+	r.persist()
+}
+
+// Prefs 读回落盘的应用级偏好。
+func (r *Registry) Prefs() store.Prefs {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.prefs
 }
 
 // FindPortByID 按 id 取端口与备注。供 Web 控制台「开启已有映射」使用：

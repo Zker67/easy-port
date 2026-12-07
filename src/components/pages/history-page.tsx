@@ -32,13 +32,10 @@ export function HistoryPage({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-sm font-semibold">历史记录</h2>
-          <p className="text-xs text-muted-foreground">
-            全部 {items.length} 条记录（含运行中）；历史累计创建 {totalCreated}{" "}
-            条
-          </p>
-        </div>
+        {/* 页名已在侧栏，这里只留计数 */}
+        <p className="text-xs text-muted-foreground tabular-nums">
+          共 {items.length} 条 · 累计创建 {totalCreated} 条
+        </p>
         {/* disabled 的按钮收不到指针事件，tooltip 不会触发——
             而「为什么点不了」恰恰是此时最该解释的。故用 span 承载触发。 */}
         <Hint
@@ -64,10 +61,7 @@ export function HistoryPage({
 
       {items.length === 0 ? (
         <div className="space-y-2 rounded-lg border border-dashed px-6 py-16 text-center">
-          <p className="text-sm text-muted-foreground">还没有任何记录。</p>
-          <p className="text-xs text-muted-foreground">
-            建立过的映射都会留在这里，随时可以恢复。
-          </p>
+          <p className="text-sm text-muted-foreground">还没有记录</p>
         </div>
       ) : (
         <div className="space-y-2">

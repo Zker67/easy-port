@@ -20,11 +20,13 @@ Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口�
 3. **不引入数据库**：持久化仅隧道配置与计数，使用本地 JSON 文件；不引入 SQLite / Drizzle。
 4. **cloudflared 内嵌进主程序**（2026-09-10 经用户明确要求，两次取代先前决策：先由「不打包」改为 sidecar，再改为内嵌）：
    通过 `//go:embed`（`embed_engine_windows_amd64.go`，构建标签 `noembed` 可关闭）编进 `EasyPort.exe`，
-   主程序约 66 MB，首次运行时释放到应用数据目录的 `engine/` 再 spawn。
+   内嵌的是 zstd 压缩版（2026-12-07 经用户同意，主程序从 66 MB 降到约 28 MB），
+   首次运行时解压释放到应用数据目录的 `engine/` 再 spawn，之后按解压后大小比对跳过。
    目的是**单文件即可运行**——免安装版拷走一个 exe 就能用，不依赖同级目录的任何文件
    （因此 `mygo.config.ts` 用 `resourcesExclude` 不往程序旁边复制资源）。
    **回退路径不可删**：`-tags noembed` 的轻量构建与释放失败时都必须能用主程序同级或 PATH 上的 cloudflared。
-   二进制不入库（见 `.gitignore`），构建前用 `bun scripts/fetch-cloudflared.mjs` 获取。
+   二进制不入库（见 `.gitignore`），构建前用 `bun scripts/fetch-cloudflared.mjs` 获取；
+   它会接着跑 `scripts/pack-engine.mjs` 压成 `.zst`，`bun run dev` / `bun run build` 也会先跑一次（已是最新则跳过）。
 5. **进程不可泄漏**：任何创建子进程的路径都必须有对应的清理路径，包括应用崩溃与强制退出场景。
    正常退出（含关闭最后一个窗口、注销关机）走 `mygo.App.OnBeforeQuit` → `Registry.ShutdownAll()` + `web.Service.Shutdown()`；
    因此**不要注册 `OnWindowAllClosed`**——注册了关窗就不再退出，也就不再走这条清理路径，加托盘时必须同时处理。
@@ -47,6 +49,10 @@ Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口�
 9. **站点探测只走本机回环**：`tunnel/site.rs` 抓标题与图标时只请求 `http://127.0.0.1:<port>`，**不得改成请求公网隧道 URL**。走公网会把流量绕经 Cloudflare、暴露链接到额外的日志面，且目标不是网页时毫无意义。探测失败一律返回 `None`，不阻断建立隧道。
 10. **站点信息落盘但每次启动校验**（2026-09-10 经用户要求，取代原「site 不落盘」决策）：`site` 存入 `state.json` 使列表启动即有名字可认；启动后 `spawn_site_refresh` 重新探测，**不一致才覆盖**，**探测失败保留旧值**。不要因为 `publicUrl` 不落盘就把 `site` 一并当成运行态清掉——旧链接是死链（有害），旧标题只是过时（仍可辨认）。
 11. **Web 控制台暴露的是应用自己的控制面**，风险高于普通映射：拿到 URL 与 token 的人能在本机开关任意端口的公网映射。因此 —— token 必须是 CSPRNG 生成且只存 Argon2id 哈希、校验走常数时间、限速必须有不依赖请求头的全局兜底（`CF-Connecting-IP` 可伪造）、失败响应不区分原因、Web 端只能开关**已有**映射且**不能改控制台自身配置**。完整清单见 `plans/2026-09-10-web-console/02-security.md`，**删改其中任何一条前先读那份文档**。
+12. **更新包必须签名，私钥不进仓库**（2026-12-07 照搬 vibe-atlas 的自动更新）：程序只接受 `mygo.config.ts` 中 `updates.publicKey` 能验证的更新包。
+    私钥在 `%AppData%\mygo\update-keys\easy-port\mygo-update.key`，打包时经 `MYGO_UPDATER_PRIVATE_KEY` 传入；换公钥会让已安装的程序再也收不到更新。
+    发布只走 `scripts/release.sh`（只传四个文件），流程见 `docs/operations.md`「发布新版本」。
+    更新重启会断开所有映射、重建的链接会变，更新提示里必须写明。
 
 ## 技术栈
 

@@ -1,12 +1,27 @@
 package tunnel
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
+
+// zstdOf 模拟 scripts/pack-engine.mjs 的产物：帧头带解压后大小的 zstd 数据。
+// klauspost 对很小的输入不写大小，测试数据要给到几 KB 以上。
+func zstdOf(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	return enc.EncodeAll(raw, nil)
+}
 
 func Test能从日志行中提取链接(t *testing.T) {
 	line := "2026-09-10T04:00:00Z INF |  https://fuzzy-panda-quick-test.trycloudflare.com  |"
@@ -47,23 +62,28 @@ func Test内嵌与本次是否用上是两回事(t *testing.T) {
 		t.Fatal("没内嵌就该是 nil")
 	}
 
-	SetEmbedded([]byte("fake-engine"))
+	fake := bytes.Repeat([]byte("fake-engine "), 1000)
+	SetEmbedded(zstdOf(t, fake))
 	SetSidecar("")
 	if !IsEmbedded() || IsBundled() {
 		t.Fatal("内嵌了但没用上：embedded=true、bundled=false")
 	}
-	if n := EmbeddedSize(); n == nil || *n != uint64(len("fake-engine")) {
-		t.Fatal("内嵌了就该报得出体积")
+	if n := EmbeddedSize(); n == nil || *n != uint64(len(fake)) {
+		t.Fatal("内嵌了就该报得出解压后的体积")
 	}
 }
 
 func Test释放内嵌引擎体积一致时跳过重写(t *testing.T) {
 	defer SetEmbedded(nil)
 	dir := t.TempDir()
-	SetEmbedded([]byte("fake-engine"))
+	raw := bytes.Repeat([]byte("fake-engine "), 1000)
+	SetEmbedded(zstdOf(t, raw))
 	p, err := ExtractEmbedded(dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(p); !bytes.Equal(got, raw) {
+		t.Fatal("释放出来的应是解压后的原始二进制")
 	}
 	st1, _ := os.Stat(p)
 	p2, err := ExtractEmbedded(dir)
@@ -77,6 +97,21 @@ func Test释放内嵌引擎体积一致时跳过重写(t *testing.T) {
 	SetEmbedded(nil)
 	if _, err := ExtractEmbedded(dir); err == nil {
 		t.Fatal("没有内嵌时应报错")
+	}
+}
+
+func Test内嵌数据损坏时报错且不留半个引擎(t *testing.T) {
+	defer SetEmbedded(nil)
+	dir := t.TempDir()
+	good := zstdOf(t, bytes.Repeat([]byte("fake-engine "), 1000))
+	// 帧头完好、正文截断：大小读得出，解压到一半失败
+	SetEmbedded(good[:len(good)/2])
+	if _, err := ExtractEmbedded(dir); err == nil {
+		t.Fatal("数据损坏应报错")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 0 {
+		t.Fatalf("失败后不应留下文件：%v", entries)
 	}
 }
 

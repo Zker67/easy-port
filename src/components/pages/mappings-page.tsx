@@ -220,17 +220,13 @@ export function MappingsPage({
             </p>
           ) : (
             <>
-              <p className="text-sm text-muted-foreground">
-                还没有映射。在上方输入本机端口即可生成公网链接。
-              </p>
+              <p className="text-sm text-muted-foreground">还没有映射</p>
               {/* 给一个能直接照做的起点，而不是让用户自己想「填哪个端口」 */}
               <p className="text-xs text-muted-foreground">
-                例如开发服务器常用的 <span className="font-mono">3000</span>、
+                在上方填入已启动服务的端口，如{" "}
+                <span className="font-mono">3000</span>、
                 <span className="font-mono">5173</span>、
-                <span className="font-mono">8080</span>。
-              </p>
-              <p className="text-xs text-muted-foreground">
-                提示：请先确保该端口的服务已经启动。
+                <span className="font-mono">8080</span>
               </p>
             </>
           )}

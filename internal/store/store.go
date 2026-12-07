@@ -89,6 +89,19 @@ type State struct {
 	Tunnels      []Tunnel `json:"tunnels"`
 	// Web 是 Web 控制台的配置；旧文件缺这一段也能读。
 	Web WebConsole `json:"web"`
+	// Prefs 是应用级偏好；旧文件缺这一段也能读。
+	Prefs Prefs `json:"prefs"`
+}
+
+// Prefs 是应用级偏好。取值由读取方校验，认不出的按默认处理，
+// 因此这里只管原样存取。
+type Prefs struct {
+	// Theme 是外观：system / light / dark，缺省按 system。
+	Theme string `json:"theme,omitempty"`
+	// UpdateCheck 是自动检查更新的方式：off / launch / interval，缺省按 launch。
+	UpdateCheck string `json:"updateCheck,omitempty"`
+	// UpdateInterval 是定时检查的间隔小时数：1 / 6 / 24，缺省按 24。
+	UpdateInterval int `json:"updateInterval,omitempty"`
 }
 
 // Default 返回空状态。

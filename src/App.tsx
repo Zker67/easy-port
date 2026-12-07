@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Loader2, ShieldAlert } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { EngineGuard } from "@/components/engine-guard";
 import { HistoryPage } from "@/components/pages/history-page";
@@ -9,8 +9,7 @@ import { SettingsPage } from "@/components/pages/settings-page";
 import { WebPage } from "@/components/pages/web-page";
 import { Sidebar, type Page } from "@/components/sidebar";
 import { Titlebar } from "@/components/titlebar";
-import { Badge } from "@/components/ui/badge";
-import { Hint } from "@/components/ui/tooltip";
+import { UpdateToast } from "@/components/update-toast";
 import {
   useAutoStartFlags,
   useEngineStatus,
@@ -97,23 +96,8 @@ export default function App() {
   return (
     // 窗口已无系统边框，这里自己补一圈描边，否则浅色主题下窗口与桌面糊在一起
     <div className="flex h-screen flex-col overflow-hidden border border-border bg-background">
-      <Titlebar>
-        {ready && (
-          // 有映射在跑时加重显示：关掉应用会让这些链接立即失效
-          <Hint
-            side="bottom"
-            label={
-              activeCount > 0
-                ? `${activeCount} 条映射正在运行，关闭应用会让这些链接立即失效`
-                : "当前没有运行中的映射"
-            }
-          >
-            <Badge variant={activeCount > 0 ? "default" : "secondary"}>
-              活跃 {activeCount}
-            </Badge>
-          </Hint>
-        )}
-      </Titlebar>
+      {/* 运行数只在侧栏「映射」角标上显示一处，顶栏不再重复 */}
+      <Titlebar />
 
       <div className="flex min-h-0 flex-1">
         <Sidebar page={page} onChange={setPage} activeCount={activeCount} />
@@ -123,13 +107,8 @@ export default function App() {
         </main>
       </div>
 
-      {/* 底栏：常驻安全提示，不再占用内容区 */}
-      <footer className="flex shrink-0 items-center gap-2 border-t border-border bg-card/40 px-4 py-1.5 text-xs text-muted-foreground">
-        <ShieldAlert className="size-3.5 shrink-0 text-status-pending" />
-        <span className="truncate">
-          公网链接无需密码，任何人拿到即可访问你的本机服务。请勿映射数据库、管理后台等敏感服务。
-        </span>
-      </footer>
+      {/* 新版本提示：右下角，与 vibe-atlas 一致 */}
+      <UpdateToast activeCount={activeCount} />
     </div>
   );
 }

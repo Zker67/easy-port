@@ -160,7 +160,15 @@ export function TunnelCard({
       <CardContent className="flex items-center gap-4 py-4">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2">
-            <span className={cn("size-2 shrink-0 rounded-full", meta.dot)} />
+            {/* 运行 / 断开只靠圆点表达，文字收进悬停提示；
+                启动中与出错仍在右侧写出来，那是需要用户留意的状态 */}
+            <Hint label={meta.text}>
+              <span
+                role="img"
+                aria-label={meta.text}
+                className={cn("size-2 shrink-0 rounded-full", meta.dot)}
+              />
+            </Hint>
             {/* 端口是这条映射的主体单位，排在最前面并做专门渲染 */}
             <PortBadge port={tunnel.port} active={active} />
             {/* 探测到的站点图标：让用户一眼认出这是哪个服务 */}
@@ -185,7 +193,7 @@ export function TunnelCard({
             ) : null}
             {/* 暴露状态应在视线内，而不是只写在页脚 */}
             {active && (
-              <Hint label="该链接无需密码，任何人拿到即可访问">
+              <Hint label="该链接无需密码，任何人拿到即可访问。请勿映射数据库、管理后台等敏感服务">
                 <Badge
                   variant="outline"
                   className="gap-1 border-status-pending/50 text-status-pending"
@@ -209,9 +217,19 @@ export function TunnelCard({
                 </Badge>
               </Hint>
             )}
-            <span className="truncate text-xs text-muted-foreground">
-              {meta.text}
-            </span>
+            {(tunnel.status.kind === "starting" ||
+              tunnel.status.kind === "failed") && (
+              <span
+                className={cn(
+                  "truncate text-xs",
+                  tunnel.status.kind === "failed"
+                    ? "text-destructive"
+                    : "text-muted-foreground",
+                )}
+              >
+                {meta.text}
+              </span>
+            )}
 
             {/* 访问计数：只在运行中且真的有人访问过时出现。
                 0 次不显示——每张卡片挂一个「0」既占地方又没信息量。

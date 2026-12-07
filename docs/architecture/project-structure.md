@@ -53,33 +53,37 @@ M1–M9 实际落地结构（M9 起宿主为 MyGo + Go）：
 
 ```text
 src/                            # React 前端
-├── App.tsx                     # 应用外壳：标题栏 + 侧栏 + 内容区 + 底栏安全提示
+├── App.tsx                     # 应用外壳：标题栏 + 侧栏 + 内容区
 ├── main.tsx                    # 入口，挂载 QueryClient 与 Toaster
 ├── index.css                   # Tailwind 4 主题（蓝色主色 + 隧道状态色）
 ├── components/
-│   ├── titlebar.tsx            # 标题栏内容区（拖拽区 + 给系统窗口按钮让位，不变量 8）
-│   ├── sidebar.tsx             # 侧栏导航：映射 / 历史 / Web / 引擎 / 设置，可收起为图标态、可拖拽
+│   ├── titlebar.tsx            # 标题栏内容区（拖拽区 + 收起侧栏 + 外观切换 + 给系统窗口按钮让位，不变量 8）
+│   ├── sidebar.tsx             # 侧栏导航：映射 / 历史 / Web / 引擎，左下角设置；可收起为图标态、可拖拽
 │   ├── pages/
 │   │   ├── mappings-page.tsx   # 工作台：收藏 / 已开启 / 已关闭分区 + 筛选搜索 + 创建表单
 │   │   ├── history-page.tsx    # 档案：全部记录（含运行中），可恢复 / 删除
 │   │   ├── web-page.tsx        # Web 远程控制台：风险提示 + token + 端口配置 + 开关
 │   │   ├── engine-page.tsx     # 穿透引擎：来源判定、内嵌体积、工作模式与安装引导
-│   │   └── settings-page.tsx   # 开机自启等应用级选项（引擎信息已移出）
+│   │   └── settings-page.tsx   # 常规（开机自启）+ 更新（检查 / 去更新 / 自动检查方式）
 │   ├── engine-guard.tsx        # cloudflared 缺失时的安装引导
 │   ├── create-tunnel-form.tsx  # 端口输入与创建
 │   ├── port-badge.tsx          # 端口号专用渲染（纯数字，无 localhost: 与 : 前缀）
 │   ├── label-editor.tsx        # 就地编辑备注（每端口一条自由文本）
 │   ├── tag-editor.tsx          # 标签增删（人工分类，跨端口复用，用于筛选）
 │   ├── tunnel-card.tsx         # 单条展示：四行信息（端口/URL/备注/标签）+ 操作区
+│   ├── update-toast.tsx        # 右下角新版本提示：去更新 / 进度 / 重启 / 失败重试
 │   └── ui/                     # shadcn 组件源码 + 自建 number-field / tooltip（替代原生控件与 title）
 ├── hooks/
 │   ├── use-tunnels.ts          # TanStack Query 封装 + 启动时自动重连
-│   └── use-autostart.ts        # 系统开机自启（Go 侧 System.setOpenAtLogin）
+│   ├── use-autostart.ts        # 系统开机自启（Go 侧 System.setOpenAtLogin）
+│   ├── use-theme.ts            # 外观切换（Go 侧 System.setTheme，存 state.json）
+│   └── use-update-schedule.ts  # 自动检查更新的方式与间隔（Go 侧 Updates.setSchedule）
 └── lib/
     ├── tunnel-types.ts         # 桌面端与 Web 端共享的类型定义
     ├── ipc.ts                  # 调用 Go 的统一出口：CallError 收敛为纯文本
     ├── tunnel-api.ts           # 隧道与控制台的调用封装，对齐 Go 侧（经生成的 mygo.ts）
-    ├── system.ts               # 打开链接、剪贴板、版本、开机自启
+    ├── system.ts               # 打开链接、剪贴板、版本、开机自启、外观
+    ├── updates.ts              # 更新状态（跟随 updateChanged 事件，zustand）与操作
     ├── ui-store.ts             # 纯客户端 UI 偏好（侧栏收起态），zustand + localStorage
     └── utils.ts                # cn()
 
@@ -91,11 +95,13 @@ src-web/                        # Web 远程控制台前端，独立打包为 di
 └── styles.css                  # 手写约 100 行：oklch + 深浅色 + 44px 触控目标
 
 main.go                         # 入口：Bind 服务、建窗口（隐藏标题栏 + 系统按钮）、OnBeforeQuit 清理
-app.go                          # 绑定给前端的三个服务：Tunnels / WebConsole / System，见 docs/api.md
+app.go                          # 绑定给前端的服务：Tunnels / WebConsole / System，见 docs/api.md
+updates.go                      # 检查更新与自动更新（Updates 服务 + updateChanged 事件），照搬 vibe-atlas
 embed_engine_windows_amd64.go   # //go:embed 内嵌 cloudflared（构建标签 noembed 可关闭，不变量 4）
 embed_engine_none.go            # 轻量版 / 其他平台：不内嵌
 embed_web.go                    # //go:embed 内嵌 dist-web/（Web 控制台前端）
-mygo.config.ts                  # 应用身份、开发与构建命令、绑定输出路径
+mygo.config.ts                  # 应用身份、开发与构建命令、绑定输出路径、签名更新（updates）
+CHANGELOG.md                    # 各版本更新说明，mygo build 写进更新清单
 resources/icon.png              # 程序与安装包图标（不随程序复制）
 binaries/                       # cloudflared 二进制，不入库，由 fetch 脚本获取
 
@@ -116,6 +122,8 @@ internal/
 
 scripts/
 ├── fetch-cloudflared.mjs       # 取穿透引擎二进制到 binaries/（构建前必跑）
+├── pack-engine.mjs             # 把引擎压成 .zst 供内嵌（dev / build 前自动跑）
+├── release.sh                  # 带签名打包并建草稿 Release，只传四个文件
 └── fetch-shadcn.mjs            # 从 registry 取 shadcn 组件源码
 ```
 
@@ -182,7 +190,7 @@ scripts/
   `main.go` 在 `WhenReady` 里调 `ExtractEmbedded` 并 `SetSidecar` 写入；未设或释放失败时
   `program()` 退回字符串 `"cloudflared"` 交给系统 PATH 解析（不变量 4 的回退路径）。
   启动期副作用都放在 `WhenReady`：`mygo generate` 只跑到 `App.Run` 就返回，不该碰用户数据。
-  释放按体积比对决定是否跳过，避免每次启动都写 53 MB。
+  内嵌的是 zstd 压缩版，释放时边解压边写；按解压后大小（zstd 帧头）比对决定是否跳过，避免每次启动都写 53 MB。
 
 新增源码目录后，应在本文件补充职责说明；如果子目录超过两个稳定模块，建议在该目录内新增 `README.md`。
 

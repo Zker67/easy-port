@@ -12,6 +12,7 @@ package tunnel
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -24,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // URLTimeoutSecs 是等待公网链接的最长时间（秒）。cloudflared 正常在 2~5 秒内给出链接。
@@ -40,17 +43,27 @@ var urlRe = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 
 var (
 	engineMu sync.RWMutex
-	// embedded 是编译期嵌入的 cloudflared，由 main 包注入；-tags noembed 时为 nil。
+	// embedded 是编译期嵌入的 cloudflared（zstd 压缩），由 main 包注入；-tags noembed 时为 nil。
 	embedded []byte
+	// embeddedSize 是解压后的字节数，取自 zstd 帧头；帧头没写时为 0。
+	embeddedSize uint64
 	// sidecar 是实际使用的 cloudflared 路径，启动时解析后写入；空串表示回退 PATH。
 	sidecar string
 )
 
-// SetEmbedded 登记内嵌的 cloudflared 字节。仅在启动时调用。
+// SetEmbedded 登记内嵌的 cloudflared（zstd 压缩后的字节）。仅在启动时调用。
 func SetEmbedded(b []byte) {
+	var size uint64
+	if b != nil {
+		var h zstd.Header
+		if err := h.Decode(b); err == nil && h.HasFCS {
+			size = h.FrameContentSize
+		}
+	}
 	engineMu.Lock()
 	defer engineMu.Unlock()
 	embedded = b
+	embeddedSize = size
 }
 
 // SetSidecar 登记 cloudflared 路径；文件不存在时等价于不登记（回退 PATH）。
@@ -75,18 +88,19 @@ func ExeName() string {
 
 // ExtractEmbedded 把内嵌的 cloudflared 释放到 dir，返回其路径。
 //
-// Windows 无法直接从内存执行，必须落盘一次。已存在且大小一致时跳过写入，
-// 避免每次启动都写 53 MB（也避免覆盖正在运行的进程映像）。
+// Windows 无法直接从内存执行，必须落盘一次。已存在且与解压后大小一致时跳过，
+// 避免每次启动都解压、写 53 MB（也避免覆盖正在运行的进程映像）。
+// 解压是边读边写，不在内存里攒一整份。
 func ExtractEmbedded(dir string) (string, error) {
 	engineMu.RLock()
-	data := embedded
+	data, size := embedded, embeddedSize
 	engineMu.RUnlock()
 	if data == nil {
 		return "", errors.New("这个构建没有内嵌 cloudflared")
 	}
 
 	target := filepath.Join(dir, ExeName())
-	if st, err := os.Stat(target); err == nil && st.Size() == int64(len(data)) {
+	if st, err := os.Stat(target); err == nil && size > 0 && uint64(st.Size()) == size {
 		return target, nil
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -94,7 +108,8 @@ func ExtractEmbedded(dir string) (string, error) {
 	}
 	// 先写临时文件再 rename：中途失败不会留下半个二进制。
 	tmp := target + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+	if err := unpack(data, size, tmp); err != nil {
+		os.Remove(tmp)
 		return "", err
 	}
 	// Windows 下目标若被占用会失败，此时沿用已有文件。
@@ -105,6 +120,30 @@ func ExtractEmbedded(dir string) (string, error) {
 		}
 	}
 	return target, nil
+}
+
+// unpack 把 zstd 数据解压写到 path；帧头写了大小时校验写出的字节数。
+func unpack(data []byte, size uint64, path string) error {
+	dec, err := zstd.NewReader(bytes.NewReader(data), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return err
+	}
+	defer dec.Close()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, dec)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return errors.New("解压内置 cloudflared 失败：" + err.Error())
+	}
+	if size > 0 && uint64(n) != size {
+		return errors.New("解压内置 cloudflared 失败：大小不符")
+	}
+	return nil
 }
 
 // program 解析实际要执行的 cloudflared：优先已登记路径，回退 PATH 上的同名命令。
@@ -134,14 +173,14 @@ func IsEmbedded() bool {
 	return embedded != nil
 }
 
-// EmbeddedSize 返回内嵌副本的字节数；未内嵌时为 nil。
+// EmbeddedSize 返回内嵌引擎解压后的字节数；未内嵌或帧头没写大小时为 nil。
 func EmbeddedSize() *uint64 {
 	engineMu.RLock()
 	defer engineMu.RUnlock()
-	if embedded == nil {
+	if embedded == nil || embeddedSize == 0 {
 		return nil
 	}
-	n := uint64(len(embedded))
+	n := embeddedSize
 	return &n
 }
 

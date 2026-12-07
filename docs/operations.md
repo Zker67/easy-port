@@ -30,7 +30,7 @@ Web 端刻意 alias `react` → `preact/compat`：控制台要在手机上过公
 
 ### 构建前必须先获取 cloudflared
 
-二进制约 53 MB，**不入库**，构建前需先下载到 `binaries/`：
+二进制约 53 MB，**不入库**，构建前需先下载到 `binaries/`，脚本会接着压成 zstd（约 14 MB）供内嵌：
 
 ```bash
 bun scripts/fetch-cloudflared.mjs           # 从 GitHub Releases 下载最新版
@@ -39,8 +39,11 @@ bun scripts/fetch-cloudflared.mjs --local   # 从本机已装的 cloudflared 复
 ```
 
 文件名按 Go 的平台命名：`binaries/cloudflared-<GOOS>-<GOARCH><ext>`（如 `cloudflared-windows-amd64.exe`），
-与 `embed_engine_windows_amd64.go` 对应。**文件缺失时编译直接失败**，报错形如
-`pattern binaries/cloudflared-windows-amd64.exe: no matching files found`——看到它就先跑上面的脚本。
+编进程序的是同名加 `.zst` 的压缩版，与 `embed_engine_windows_amd64.go` 对应。
+压缩由 `scripts/pack-engine.mjs` 完成（zstd 19 级，约 20 秒），源文件没变就跳过；
+`bun run dev` 与 `bun run build` 都会先跑它，只换了原始二进制时也可以手动跑。
+**文件缺失时编译直接失败**，报错形如
+`pattern binaries/cloudflared-windows-amd64.exe.zst: no matching files found`——看到它就先跑上面的脚本。
 目前只有 windows/amd64 内嵌引擎，其他平台自动按轻量版构建。
 
 想构建不含引擎的轻量版时加构建标签 `noembed`：
@@ -50,8 +53,8 @@ CGO_ENABLED=0 go build -tags noembed .          # 只编程序
 GOFLAGS=-tags=noembed bun run build              # 连同安装包（mygo build 会合并 GOFLAGS 里的 tags）
 ```
 
-**运行时解析顺序**：应用数据目录的 `engine/cloudflared.exe`（首次运行时从内嵌数据释放，
-按体积比对决定是否跳过覆写）→ 主程序同级的 `cloudflared.exe` → 系统 PATH。
+**运行时解析顺序**：应用数据目录的 `engine/cloudflared.exe`（首次运行时从内嵌数据解压释放，
+按解压后大小比对决定是否跳过覆写）→ 主程序同级的 `cloudflared.exe` → 系统 PATH。
 开发版（`bun run dev`）同样会释放内嵌副本；轻量版只剩后两条，因此开发机建议自备一份。
 
 单文件自足性可这样验证：把 `EasyPort.exe` 单独拷到一个空目录，清空
@@ -144,7 +147,7 @@ Web 控制台的测试是安全措施的回归证据，**删改前先读
 | 产物 | 路径 | 体积 |
 |---|---|---|
 | 安装包 | `build/windows-amd64/easyport-setup-<版本>-amd64.exe` | 约 18 MB |
-| 免安装主程序 | `build/windows-amd64/EasyPort.exe` | 约 66 MB |
+| 免安装主程序 | `build/windows-amd64/EasyPort.exe` | 约 28 MB |
 
 安装包按用户安装到 `%LOCALAPPDATA%\Programs\`，比主程序小是因为 NSIS 对内嵌的 cloudflared 做了压缩。免安装版可单文件拷走运行。
 
@@ -195,7 +198,7 @@ bun run build:ui && grep -c 'data-state=open' dist/assets/index-*.css
 - token 由 CSPRNG 生成（32 字节 → 43 字符 base64url），**明文只在生成时显示一次**，
   之后只剩 Argon2id 哈希；忘了就重新生成。
 - 重新生成 token 会**立即作废所有已登录会话**，旧设备需重新输入。
-- 该端口不出现在「映射」页，也不计入顶栏活跃数量——它是应用自己的控制面，不是用户的服务。
+- 该端口不出现在「映射」页，也不计入侧栏「映射」的运行数——它是应用自己的控制面，不是用户的服务。
 - Web 端只能**开关已有映射**，不能新建、删除、改配置，更不能改控制台自身。
 
 | 现象 | 排查方向 |
@@ -209,12 +212,51 @@ bun run build:ui && grep -c 'data-state=open' dist/assets/index-*.css
 
 本项目为本地桌面应用，通过 GitHub Releases 分发构建产物，无服务端部署环节。
 
+### 发布新版本
+
+做法照搬 vibe-atlas。更新包用 Ed25519 私钥签名，程序只接受内置公钥（`mygo.config.ts` 的 `updates.publicKey`）能验证的包。
+私钥在本机 `%AppData%\mygo\update-keys\easy-port\mygo-update.key`，**不进仓库**，另外在密码管理器里留一份：
+丢了它，已安装的程序就再也收不到更新；别人拿到它就能给用户推代码。同级的 `vibe-atlas\`、`cuepad\` 和上一层的 `mygo-update.key` 是别的项目的，不要用，也不要覆盖。
+
+1. 改 `mygo.config.ts` 与 `package.json` 的 `version`，在 `CHANGELOG.md` 加同名小节（如 `## 0.4.1`），它就是更新说明。
+2. 提交并推送，打上 `v<版本>` 标签并推送。
+3. 运行 `bash scripts/release.sh`：检查工作区干净、标签在远端且是当前提交、有更新说明，然后带私钥打包，
+   在 GitHub 上建草稿 Release，只上传四个文件：安装版 `EasyPort-<版本>-Setup.exe`、便携版 `EasyPort-<版本>-Portable.exe`，
+   以及自动更新用的 `easyport-<版本>-windows-amd64.tar.gz`（更新包）和 `update-windows-amd64.json`（清单）。
+   不用 `mygo build -upload`，它还会上传 `install.ps1` 和 `SHA256SUMS`。
+4. 检查草稿里的文件，再正式发布：`gh release edit v<版本> --repo Zker67/easy-port --draft=false --latest`。
+   发布后它成为 latest，已安装的程序读 `releases/latest/download/update-windows-amd64.json` 发现它。
+
+撤回某个版本：把它的 Release 删除或改回草稿。增量包已关掉（`updates.deltas: 0`），每次下载完整更新包（约 20 MB）。
+
+程序侧：按设置 → 更新 里的「自动检查更新」检查（默认启动约 3 秒后检查一次；定时检查时之后按间隔检查），
+取清单时地址带随机参数（`?t=`）避开中间缓存的旧跳转；github.com 6 秒内不响应或出错时改走 GitHub API；
+网络问题或 5xx 自动重试；点「去更新」下载更新包，校验签名后替换程序所在文件夹里的文件，再自动重启。
+**重启会断开所有映射**，标了「下次启动时自动映射」的会重建，但链接是新的；有映射在跑时，更新提示里会写明。
+
+### 本地验证更新
+
+不发 Release 也能走一遍完整流程：`EASY_PORT_UPDATE_DIR` 让程序从本地文件夹读更新（签名照样校验）。
+
+```bash
+KEY="$APPDATA/mygo/update-keys/easy-port/mygo-update.key"
+MYGO_UPDATER_PRIVATE_KEY="$(cat "$KEY")" bun run build                          # 旧版本，如 0.4.0
+MYGO_UPDATER_PRIVATE_KEY="$(cat "$KEY")" bunx mygo build -version 0.4.1 -skip-installer -o <临时目录>/new
+cp build/windows-amd64/EasyPort.exe <临时目录>/old/
+EASY_PORT_UPDATE_DIR='<临时目录>\new\windows-amd64' '<临时目录>\old\EasyPort.exe'
+```
+
+打新版本前 `CHANGELOG.md` 里要有对应小节（`## 0.4.1`），否则 `mygo build` 拒绝打包；只为本地验证时临时加一节，打完还原。
+
+约 3 秒后右下角提示「发现新版本 0.4.1」，点「去更新」后应显示进度、自动重新打开，设置 → 更新 里版本变成 0.4.1。
+连 GitHub 测试取清单：`EASY_PORT_LIVE=1 go test -run GithubFeedLive .`。
+
 ## 故障排查
 
 | 现象 | 排查方向 |
 |---|---|
 | 界面提示 cloudflared 不可用 | 先看引擎页显示的来源。随包版本失败时检查应用数据目录的 `engine/` 是否可写（被安全软件拦截、磁盘满）；回退到系统版本时确认 `cloudflared --version` 在终端可执行、PATH 对 GUI 进程生效（Windows 下需重启应用或注销重登） |
-| 首次启动比平时慢几秒 | 正在把 53 MB 的内嵌引擎释放到 `engine/`，只发生一次；之后按体积比对跳过 |
+| 首次启动比平时慢几秒 | 正在把内嵌引擎解压成 53 MB 的 `cloudflared.exe` 释放到 `engine/`，只发生一次；之后按大小比对跳过 |
 | 映射卡片不显示网页名字和图标 | 目标端口不是网页、2 秒内没响应、或页面没有 `<title>`。探测失败不影响隧道本身 |
 | 隧道创建后拿不到链接 | cloudflared 的链接输出在 stderr 而非 stdout，确认两路输出都被捕获 |
 | 应用退出后隧道仍存活 | 正常退出看 `main.go` 的 `OnBeforeQuit`（注意别注册 `OnWindowAllClosed`，否则关窗不退出）；**强制结束**看 Job Object 是否生效（`internal/tunnel/job_windows.go`，创建失败会打日志）。排查残留：`Get-Process cloudflared` |
@@ -224,3 +266,4 @@ bun run build:ui && grep -c 'data-state=open' dist/assets/index-*.css
 | 条目显示「隧道进程意外退出」 | cloudflared 自行退出（网络中断、被安全软件结束）。重新点击映射即可，会分配新链接 |
 | 重启后链接变了 | 预期行为。Quick Tunnel 每次分配的域名都是新的，无法保留旧链接 |
 | 重启后配置丢失 | 检查界面启动提示；`state.json` 损坏时会退回空列表并给出告警 |
+| 一直不提示新版本 | 先看设置 → 更新 是不是选了「不自动检查」，再手动检查。提示「不能自动更新」：开发版、不带签名打包的版本，或程序所在文件夹不能写入。提示 504：多半是本机代理转发 GitHub 下载超时，程序会自动改走 GitHub API；403：这个 IP 一小时内调 GitHub API 超过 60 次，过会儿再试。也可以到 GitHub Releases 下载新版覆盖 |

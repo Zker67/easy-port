@@ -21,3 +21,12 @@ export const isAutostartEnabled = () => call(System.openAtLogin());
 
 /** 开启 / 关闭开机自启；开发版会被 Go 侧拒绝 */
 export const setAutostart = (on: boolean) => call(System.setOpenAtLogin(on));
+
+/** 外观：跟随系统 / 浅色 / 深色 */
+export type ThemeSource = "system" | "light" | "dark";
+
+/** 当前外观 */
+export const getTheme = () => call(System.theme()) as Promise<ThemeSource>;
+
+/** 切换外观；页面经 prefers-color-scheme 跟随，见 index.html */
+export const setTheme = (theme: ThemeSource) => call(System.setTheme(theme));

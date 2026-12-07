@@ -70,6 +70,7 @@ plans/
 | ├ [03-web-console](./2026-12-07-mygo-migration/03-web-console.md) | Web 控制台认证、限速与 HTTP 服务 | `[done]` |
 | ├ [04-bindings-and-frontend](./2026-12-07-mygo-migration/04-bindings-and-frontend.md) | 绑定层、前端调用层、系统标题栏 | `[done]` |
 | └ [05-lifecycle-and-release](./2026-12-07-mygo-migration/05-lifecycle-and-release.md) | 退出清理、单文件打包、删除 Rust、文档同步 | `[partial]` 待界面验收 |
+| [2026-12-07-auto-update](./2026-12-07-auto-update/00-overview.md) | 检查更新与自动更新（照搬 vibe-atlas） | `[partial]` 待验收与首次发布 |
 
 M1–M3（工程初始化、单条隧道、多隧道并发与计数）在建立本目录前完成，
 其稳定事实直接记录于 [docs/architecture/project-structure.md](../docs/architecture/project-structure.md)，无对应计划文档。

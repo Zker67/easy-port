@@ -19,7 +19,7 @@ const titleBarHeight = 40
 
 func main() {
 	a := &app{}
-	mygo.Bind(&Tunnels{a: a}, &System{})
+	mygo.Bind(&Tunnels{a: a}, &System{a: a}, &Updates{a: a})
 	mygo.BindAs("WebConsole", &WebConsole{a: a})
 
 	// 不变量 5：应用退出前必须回收所有 cloudflared 子进程。
@@ -29,6 +29,9 @@ func main() {
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.shutdown() })
 	mygo.App.WhenReady(func() {
 		a.start()
+		a.initUpdates()
+		// 开窗前套用上次选的外观，首屏就是对的颜色，不先闪一下系统色
+		mygo.Theme.SetSource(mygo.ThemeSource(normalizeTheme(a.registry.Prefs().Theme)))
 		mygo.NewWindow(mygo.WindowOptions{
 			Title:          "Easy Port",
 			URL:            "/",
@@ -39,6 +42,7 @@ func main() {
 			TitleBarStyle:  mygo.TitleBarHidden,
 			TitleBarHeight: titleBarHeight,
 		})
+		go a.watchUpdates()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -51,6 +55,7 @@ type app struct {
 	registry       *tunnel.Registry
 	console        *web.Service
 	startupWarning string
+	upd            updates // 检查更新与自动更新（updates.go）
 }
 
 // start 释放引擎、读取配置、组装注册表与控制台。
