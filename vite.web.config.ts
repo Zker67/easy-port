@@ -6,12 +6,12 @@ import path from "node:path";
  * Web 远程控制台的构建配置，与桌面端完全分开。
  *
  * 为什么不复用桌面端的 src/：那会把整套桌面依赖拖进手机端——
- * `@tauri-apps/api` 在浏览器里根本不可用，zustand / TanStack Query /
+ * 桌面端的 Go 绑定（mygo-runtime）在浏览器里根本不可用，zustand / TanStack Query /
  * shadcn 全家桶对两个视图来说也过重。手机端首要指标是加载速度。
  *
  * 两端**只共用类型**（src/lib/tunnel-types.ts），逻辑不共用。
  *
- * 产物进 dist-web/，由 Rust 侧 include_dir! 编进二进制。
+ * 产物进 dist-web/，由 Go 侧 embed_web.go 的 //go:embed 编进程序。
  */
 export default defineConfig({
   root: path.resolve(import.meta.dirname, "./src-web"),

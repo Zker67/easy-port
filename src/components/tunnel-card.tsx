@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { openUrl, writeText } from "@/lib/system";
 import {
   Activity,
   Archive,

@@ -64,6 +64,12 @@ plans/
 | ├ [02-security](./2026-09-10-web-console/02-security.md) | token / 会话 / 限速 / 暴露面收敛 | `[done]` |
 | ├ [03-web-ui](./2026-09-10-web-console/03-web-ui.md) | Web 端界面与构建产物 | `[done]` |
 | └ [04-desktop-tab](./2026-09-10-web-console/04-desktop-tab.md) | 桌面端 Web tab 交互 | `[done]` |
+| [2026-12-07-mygo-migration](./2026-12-07-mygo-migration/00-overview.md) | 总览：Tauri 2 → MyGo 1.0.0-beta.2 | `[partial]` 待界面验收 |
+| ├ [01-skeleton](./2026-12-07-mygo-migration/01-skeleton.md) | bun、MyGo 骨架与构建流水线 | `[done]` |
+| ├ [02-core](./2026-12-07-mygo-migration/02-core.md) | 存储、引擎、Job Object、注册表 | `[done]` |
+| ├ [03-web-console](./2026-12-07-mygo-migration/03-web-console.md) | Web 控制台认证、限速与 HTTP 服务 | `[done]` |
+| ├ [04-bindings-and-frontend](./2026-12-07-mygo-migration/04-bindings-and-frontend.md) | 绑定层、前端调用层、系统标题栏 | `[done]` |
+| └ [05-lifecycle-and-release](./2026-12-07-mygo-migration/05-lifecycle-and-release.md) | 退出清理、单文件打包、删除 Rust、文档同步 | `[partial]` 待界面验收 |
 
 M1–M3（工程初始化、单条隧道、多隧道并发与计数）在建立本目录前完成，
 其稳定事实直接记录于 [docs/architecture/project-structure.md](../docs/architecture/project-structure.md)，无对应计划文档。

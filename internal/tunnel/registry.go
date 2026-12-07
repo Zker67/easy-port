@@ -1,0 +1,830 @@
+package tunnel
+
+// 活跃隧道注册表：进程句柄的唯一持有者，也是计数的唯一来源。
+//
+// 见 AGENTS.md 不变量 5：所有 spawn 必须经由本注册表登记，
+// 保证应用退出时能遍历清理，不留孤儿 cloudflared 进程。
+//
+// 进程监视：每条隧道起一个 goroutine 等 cmd.Wait()，进程退出后回写状态；
+// 用户主动 stop / remove 会先置 expected 标记，监视 goroutine 据此区分
+// 「正常断开」与「意外崩溃」。Go 的 Process.Kill 与 Wait 可并发调用，
+// 因此不需要「存 pid 再发系统信号」的绕法。
+
+import (
+	"crypto/rand"
+	"fmt"
+	"log"
+	"net"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Zker67/easy-port/internal/store"
+)
+
+// MaxTagsPerTunnel 是单条映射的标签数量上限。
+//
+// 存在上限只为防止误操作把卡片撑爆（例如粘贴一整段文本）；
+// 正常分类用途下 5 个已经足够。
+const MaxTagsPerTunnel = 5
+
+// timeLayout 是固定宽度的 RFC 3339：创建时间要按字符串排序，
+// 可变长的纳秒部分会让字典序与时间顺序不一致。
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+// Counts 是计数快照，前端只读展示，不在 UI 层维护第二份。
+type Counts struct {
+	// Active 是当前活跃（starting + running）数量。
+	Active uint32 `json:"active"`
+	// TotalCreated 是历史累计创建成功的数量（跨重启累加，来自落盘状态）。
+	TotalCreated uint64 `json:"totalCreated"`
+}
+
+// RestoreOutcome 是单条自动重建的结果。
+type RestoreOutcome struct {
+	Port uint16 `json:"port"`
+	OK   bool   `json:"ok"`
+	// Error 是失败原因，成功时为 nil。
+	Error *string `json:"error"`
+}
+
+// process 是正在运行的进程及其「预期退出」标记。
+type process struct {
+	cmd *exec.Cmd
+	// expected 由 stop / remove / shutdown 在杀进程前置位，供监视 goroutine 区分退出原因。
+	expected atomic.Bool
+	// metricsPort 随进程存亡：进程没了端口也就没了，所以放在这里而不是 entry。
+	metricsPort uint16
+}
+
+// kill 先置预期退出标记再终止进程，避免监视 goroutine 误报为崩溃。
+func (p *process) kill() {
+	p.expected.Store(true)
+	if p.cmd.Process != nil {
+		p.cmd.Process.Kill()
+	}
+}
+
+type entry struct {
+	tunnel Tunnel
+	// proc 为 nil 时条目保留记录但不再持有进程（stopped / failed）。
+	proc *process
+	// autoStart：下次启动时是否自动重建。
+	autoStart bool
+	// expiry 是定时关闭的计时器；expiryGen 每次改期 / 作废都递增，
+	// 计时器触发时核对代数，旧计时器到点不会误杀重建后的同 id 隧道。
+	expiry    *time.Timer
+	expiryGen uint64
+}
+
+// cancelExpiry 作废定时器。stop、remove、崩溃、复用条目四条路径都必须调用。
+func (e *entry) cancelExpiry() {
+	if e.expiry != nil {
+		e.expiry.Stop()
+		e.expiry = nil
+	}
+	e.expiryGen++
+	e.tunnel.ExpiresAt = nil
+}
+
+// Registry 是隧道注册表。
+type Registry struct {
+	mu           sync.Mutex
+	entries      map[string]*entry
+	totalCreated uint64
+	// web 是 Web 控制台的落盘配置。注册表不管理它，只是在重写整个 state.json 时
+	// 原样带上，避免把别人的那一段抹掉。由上层通过 SetWebSnapshot 更新。
+	web store.WebConsole
+
+	// saveMu 串行化落盘，保证后取的快照后写，不会被旧快照覆盖。
+	saveMu sync.Mutex
+	store  *store.Store
+
+	provider Provider
+	// isListening 与 probeSite 可替换，便于测试不依赖真实网络服务。
+	isListening func(port uint16) bool
+	probeSite   func(port uint16) *SiteInfo
+}
+
+// NewRegistry 用落盘状态构造：恢复历史累计计数与隧道条目（条目均为已断开态）。
+//
+// 返回读取过程中的告警（若有，否则为空串），由上层转达用户。
+func NewRegistry(s *store.Store, p Provider) (*Registry, string) {
+	st, warning := s.Load()
+	r := &Registry{
+		entries:      make(map[string]*entry, len(st.Tunnels)),
+		totalCreated: st.TotalCreated,
+		web:          st.Web,
+		store:        s,
+		provider:     p,
+		isListening:  isPortListening,
+		probeSite:    ProbeSite,
+	}
+	for i, pt := range st.Tunnels {
+		id := newID()
+		r.entries[id] = &entry{
+			tunnel: Tunnel{
+				ID:    id,
+				Port:  pt.Port,
+				Label: pt.Label,
+				// 链接不可恢复：旧域名随进程退出即失效。
+				Status: Stopped,
+				// 无原始时间戳，用序号占位保持列表顺序稳定。
+				CreatedAt: fmt.Sprintf("restored-%04d", i),
+				Archived:  pt.Archived,
+				Favorite:  pt.Favorite,
+				// 沿用上次探测结果，让列表启动即有名字可认；重新建立时再探测，不一致才覆盖。
+				Site: pt.Site,
+				Tags: slices.Clone(pt.Tags),
+			},
+			autoStart: pt.AutoStart,
+		}
+	}
+	return r, warning
+}
+
+// newID 生成 UUID v4。
+func newID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func nowText() string { return time.Now().UTC().Format(timeLayout) }
+
+// isPortListening 探测本机端口是否有服务在监听。
+//
+// 只做提示性校验：连不上时给出更准确的错误，避免用户拿到一条打不开的链接。
+func isPortListening(port uint16) bool {
+	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
+}
+
+// snapshotLocked 生成落盘快照。只取可持久化字段，链接与运行态一律不落盘。
+func (r *Registry) snapshotLocked() store.State {
+	items := make([]*entry, 0, len(r.entries))
+	for _, e := range r.entries {
+		items = append(items, e)
+	}
+	// map 迭代顺序不稳定，按创建时间排序保证落盘内容可预测。
+	slices.SortFunc(items, func(a, b *entry) int { return strings.Compare(a.tunnel.CreatedAt, b.tunnel.CreatedAt) })
+
+	st := store.State{
+		Version:      store.Version,
+		TotalCreated: r.totalCreated,
+		Tunnels:      make([]store.Tunnel, 0, len(items)),
+		// 注册表不拥有这一段，但 Save 会重写整个文件——
+		// 必须原样带上，否则每次隧道变动都会把 Web 控制台的配置抹掉。
+		Web: r.web,
+	}
+	for _, e := range items {
+		st.Tunnels = append(st.Tunnels, store.Tunnel{
+			Port:      e.tunnel.Port,
+			Label:     e.tunnel.Label,
+			AutoStart: e.autoStart,
+			Archived:  e.tunnel.Archived,
+			Favorite:  e.tunnel.Favorite,
+			Site:      e.tunnel.Site,
+			Tags:      slices.Clone(e.tunnel.Tags),
+		})
+	}
+	return st
+}
+
+// persist 取快照并落盘。快照在锁内取，IO 在锁外做。
+func (r *Registry) persist() {
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+	r.mu.Lock()
+	st := r.snapshotLocked()
+	r.mu.Unlock()
+	if err := r.store.Save(st); err != nil {
+		// 保存失败不影响当前会话可用性，只记录。
+		log.Printf("[easy-port] 保存配置失败：%v", err)
+	}
+}
+
+// IsPortMapped 报告端口是否已有活跃隧道。
+func (r *Registry) IsPortMapped(port uint16) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.entries {
+		if e.tunnel.Port == port && e.tunnel.Status.Active() {
+			return true
+		}
+	}
+	return false
+}
+
+// FindByPort 返回该端口已有记录（含已断开）的 id，没有则为空串。
+//
+// 用于复用恢复出来的条目，避免同一端口重连后出现两行。
+func (r *Registry) FindByPort(port uint16) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, e := range r.entries {
+		if e.tunnel.Port == port {
+			return id
+		}
+	}
+	return ""
+}
+
+// SetWebSnapshot 更新随快照一起落盘的 Web 控制台配置，并立即写盘。
+//
+// 存在的原因：Save 重写整个 state.json，两段配置必须由同一个写入者持有，
+// 否则后写的一方会覆盖先写的一方。
+func (r *Registry) SetWebSnapshot(w store.WebConsole) {
+	r.mu.Lock()
+	r.web = w
+	r.mu.Unlock()
+	r.persist()
+}
+
+// WebSnapshot 读回落盘的 Web 控制台配置，供启动时恢复。
+func (r *Registry) WebSnapshot() store.WebConsole {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.web
+}
+
+// FindPortByID 按 id 取端口与备注。供 Web 控制台「开启已有映射」使用：
+// 它只允许操作**已存在**的条目，不能凭端口号凭空新建。
+func (r *Registry) FindPortByID(id string) (port uint16, label *string, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok {
+		return 0, nil, false
+	}
+	return e.tunnel.Port, e.tunnel.Label, true
+}
+
+// Establish 是建立隧道的共用路径：校验 → spawn → 登记。
+//
+// existingID 非空时复用既有条目（自动重连场景），避免同端口出现两行记录。
+// Web 控制台的「开启已有映射」也走这里——两条建立路径迟早会漂移，
+// 而漏掉的很可能正是端口监听这类校验。
+func (r *Registry) Establish(port uint16, label *string, existingID string) (Tunnel, error) {
+	if r.IsPortMapped(port) {
+		return Tunnel{}, &Error{Kind: ErrPortAlreadyMapped, Port: port}
+	}
+	if !r.isListening(port) {
+		return Tunnel{}, &Error{Kind: ErrPortNotListening, Port: port}
+	}
+	sp, err := r.provider.Spawn(port)
+	if err != nil {
+		return Tunnel{}, err
+	}
+	u := sp.PublicURL
+	t := Tunnel{
+		ID:        newID(),
+		Port:      port,
+		Label:     label,
+		PublicURL: &u,
+		Status:    Running,
+		CreatedAt: nowText(),
+		// 复用已有条目时，Insert 会用旧条目的标签覆盖这里的空值
+		Tags: []string{},
+	}
+	return r.Insert(t, sp, existingID), nil
+}
+
+// Create 为指定本机端口创建一条公网映射。
+//
+// 该端口若已有历史记录（已断开），复用它而不是新增一行。
+// expireMinutes 非 nil 且大于 0 时同时设定定时关闭；设定失败不回滚隧道。
+func (r *Registry) Create(port uint16, label *string, expireMinutes *uint32) (Tunnel, error) {
+	t, err := r.Establish(port, label, r.FindByPort(port))
+	if err != nil {
+		return Tunnel{}, err
+	}
+	if expireMinutes != nil && *expireMinutes > 0 {
+		deadline, err := r.SetExpiry(t.ID, expireMinutes)
+		if err != nil {
+			log.Printf("[easy-port] 设定定时关闭失败：%v", err)
+		} else {
+			t.ExpiresAt = deadline
+		}
+	}
+	return t, nil
+}
+
+// Insert 登记一条已成功建立的隧道，并启动进程监视。
+//
+// existingID 非空且存在时原地复用该条目（保留其 auto_start、收藏、标签与列表位置）。
+func (r *Registry) Insert(t Tunnel, sp *Spawned, existingID string) Tunnel {
+	p := &process{cmd: sp.Cmd, metricsPort: sp.MetricsPort}
+
+	r.mu.Lock()
+	r.totalCreated++
+	if old, ok := r.entries[existingID]; ok && existingID != "" {
+		// 复用旧条目：沿用其 id、创建时间与自动重连设置。
+		t.ID = existingID
+		t.CreatedAt = old.tunnel.CreatedAt
+		// 重新建立即视为「恢复到映射页」，必须取消归档，
+		// 否则从历史恢复的映射会跑起来却看不见。
+		t.Archived = false
+		// 收藏、标签是用户意图，重连不该把它清掉。
+		t.Favorite = old.tunnel.Favorite
+		t.Tags = old.tunnel.Tags
+		// 先顶上旧的站点信息，避免重连瞬间标题闪没；随后的探测不一致时会覆盖它。
+		t.Site = old.tunnel.Site
+		// 复用条目时旧定时器必须作废，否则会在到点时误杀这条新隧道。
+		old.cancelExpiry()
+		old.tunnel = t
+		old.proc = p
+	} else {
+		r.entries[t.ID] = &entry{tunnel: t, proc: p}
+	}
+	r.mu.Unlock()
+
+	r.watch(t.ID, p)
+	// 站点信息异步探测，不拖慢建立流程。
+	r.SpawnSiteProbe(t.ID, t.Port)
+	r.persist()
+	return t
+}
+
+// watch 监视子进程退出。非预期退出时把条目标为失败态，避免 UI 上留下「运行中」的死链。
+func (r *Registry) watch(id string, p *process) {
+	go func() {
+		err := p.cmd.Wait()
+		if p.expected.Load() {
+			return // 用户主动断开，状态已由 stop/remove 写好。
+		}
+		reason := "隧道进程意外退出"
+		if err != nil {
+			reason = fmt.Sprintf("隧道进程意外退出（%v）", err)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		// 只覆盖仍由这个进程持有的活跃条目，不回退已被主动改写的状态。
+		if e, ok := r.entries[id]; ok && e.proc == p && e.tunnel.Status.Active() {
+			e.tunnel.Status = Failed(reason)
+			e.tunnel.PublicURL = nil
+			e.proc = nil
+			// 进程已死，定时器再触发也只是空转，直接作废。
+			e.cancelExpiry()
+		}
+	}()
+}
+
+// Stop 停止指定隧道并杀掉其子进程。
+func (r *Registry) Stop(id string) error {
+	r.mu.Lock()
+	e, ok := r.entries[id]
+	if !ok {
+		r.mu.Unlock()
+		return newErr(ErrTunnelNotFound)
+	}
+	if e.proc != nil {
+		e.proc.kill()
+		e.proc = nil
+	}
+	// 定时器已无意义（可能就是它触发的本次 stop，作废自身是安全的）。
+	e.cancelExpiry()
+	e.tunnel.Status = Stopped
+	e.tunnel.PublicURL = nil
+	r.mu.Unlock()
+	r.persist()
+	return nil
+}
+
+// Remove 移除一条记录（同时回收进程）。
+func (r *Registry) Remove(id string) error {
+	r.mu.Lock()
+	e, ok := r.entries[id]
+	if !ok {
+		r.mu.Unlock()
+		return newErr(ErrTunnelNotFound)
+	}
+	delete(r.entries, id)
+	if e.proc != nil {
+		e.proc.kill()
+		e.proc = nil
+	}
+	e.cancelExpiry()
+	r.mu.Unlock()
+	r.persist()
+	return nil
+}
+
+// update 在锁内修改一条记录并落盘，记录不存在时返回 TunnelNotFound。
+func (r *Registry) update(id string, fn func(e *entry) error) error {
+	r.mu.Lock()
+	e, ok := r.entries[id]
+	if !ok {
+		r.mu.Unlock()
+		return newErr(ErrTunnelNotFound)
+	}
+	if err := fn(e); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	r.mu.Unlock()
+	r.persist()
+	return nil
+}
+
+// SetAutoStart 设置某条隧道是否在下次启动时自动重建。
+func (r *Registry) SetAutoStart(id string, enabled bool) error {
+	return r.update(id, func(e *entry) error { e.autoStart = enabled; return nil })
+}
+
+type target struct {
+	id    string
+	port  uint16
+	label *string
+}
+
+// autoStartTargets 列出需要自动重建的条目，只返回当前非活跃的，避免重复建立。
+func (r *Registry) autoStartTargets() []target {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	type item struct {
+		created string
+		target
+	}
+	var items []item
+	for id, e := range r.entries {
+		if e.autoStart && !e.tunnel.Status.Active() {
+			items = append(items, item{e.tunnel.CreatedAt, target{id, e.tunnel.Port, e.tunnel.Label}})
+		}
+	}
+	slices.SortFunc(items, func(a, b item) int { return strings.Compare(a.created, b.created) })
+	out := make([]target, len(items))
+	for i, it := range items {
+		out[i] = it.target
+	}
+	return out
+}
+
+// Restore 启动时重建所有标记了自动重连的隧道。
+//
+// 注意：链接**不是**恢复的，而是重新分配的新链接（旧的随进程退出即失效）。
+// 由前端在确认引擎可用后触发一次，以便逐条回报失败原因。
+func (r *Registry) Restore() []RestoreOutcome {
+	// 顺带校验落盘的站点标题与图标是否仍然准确。
+	// 它只读本机端口，与下面的重建互不依赖，失败也不影响重建结果。
+	r.SpawnSiteRefresh()
+
+	outcomes := []RestoreOutcome{}
+	// 串行重建：并发拉起多个 cloudflared 会同时争抢网络且难以归因失败。
+	for _, t := range r.autoStartTargets() {
+		if _, err := r.Establish(t.port, t.label, t.id); err != nil {
+			msg := err.Error()
+			// 失败的条目留在列表里并标注原因，而不是静默消失。
+			r.MarkFailed(t.id, msg)
+			outcomes = append(outcomes, RestoreOutcome{Port: t.port, Error: &msg})
+			continue
+		}
+		outcomes = append(outcomes, RestoreOutcome{Port: t.port, OK: true})
+	}
+	return outcomes
+}
+
+// SetExpiry 为指定隧道设定定时关闭；minutes 为 nil 或 0 时取消已有定时。
+//
+// 返回到期时刻（RFC 3339），取消时为 nil。
+func (r *Registry) SetExpiry(id string, minutes *uint32) (*string, error) {
+	var d time.Duration
+	if minutes != nil {
+		d = time.Duration(*minutes) * time.Minute
+	}
+	return r.SetExpiryAfter(id, d)
+}
+
+// SetExpiryAfter 以任意时长设定定时关闭，d <= 0 表示取消。
+// 是 SetExpiry 的实现，同时供测试用短时限验证真实触发。
+//
+// 只能对活跃隧道设定。到期后走与用户主动断开相同的 Stop 路径，
+// 因此同样会置 expected 标记，不会被监视 goroutine 误报为崩溃。
+func (r *Registry) SetExpiryAfter(id string, d time.Duration) (*string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	if !ok {
+		return nil, newErr(ErrTunnelNotFound)
+	}
+	if !e.tunnel.Status.Active() {
+		return nil, newErr(ErrTunnelNotActive)
+	}
+	// 改期或取消前先废掉旧定时器，避免两个定时器同时存在。
+	e.cancelExpiry()
+	if d <= 0 {
+		return nil, nil
+	}
+	deadline := time.Now().Add(d).UTC().Format(timeLayout)
+	e.tunnel.ExpiresAt = &deadline
+	gen := e.expiryGen
+	e.expiry = time.AfterFunc(d, func() {
+		r.mu.Lock()
+		cur, ok := r.entries[id]
+		stale := !ok || cur.expiryGen != gen
+		r.mu.Unlock()
+		if !stale {
+			// 走正常 stop 路径：杀进程、置状态、落盘一次完成。
+			r.Stop(id)
+		}
+	})
+	return &deadline, nil
+}
+
+// SetLabel 设置备注。空串按「清除备注」处理，存为 nil 而不是 ""。
+//
+// 与运行状态无关：已断开、已归档的条目同样可以改。
+func (r *Registry) SetLabel(id string, label *string) error {
+	var cleaned *string
+	if label != nil {
+		if s := strings.TrimSpace(*label); s != "" {
+			cleaned = &s
+		}
+	}
+	return r.update(id, func(e *entry) error { e.tunnel.Label = cleaned; return nil })
+}
+
+// CleanTags 逐个裁空白、去重（大小写不敏感，保留首次出现的写法）、丢弃空串、截断到上限。
+//
+// 大小写不敏感是因为「Dev」和「dev」在用户眼里是同一个分类，
+// 允许两者共存会让筛选栏出现看起来重复的标签。
+func CleanTags(tags []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, t := range tags {
+		t = strings.TrimSpace(t)
+		k := strings.ToLower(t)
+		if t == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, t)
+		if len(out) == MaxTagsPerTunnel {
+			break
+		}
+	}
+	return out
+}
+
+// SetTags 覆盖式设置标签。
+func (r *Registry) SetTags(id string, tags []string) error {
+	cleaned := CleanTags(tags)
+	return r.update(id, func(e *entry) error { e.tunnel.Tags = cleaned; return nil })
+}
+
+// AllTags 返回当前用到的全部标签，按名称排序（大小写不敏感）。
+//
+// 「随用随建」模式下没有独立的标签表——标签的存在性完全由「是否有端口在用」
+// 决定，因此这里从条目里现算。最后一个端口移除某标签后，它自然从列表消失。
+func (r *Registry) AllTags() []string {
+	r.mu.Lock()
+	items := make([]*entry, 0, len(r.entries))
+	for _, e := range r.entries {
+		items = append(items, e)
+	}
+	r.mu.Unlock()
+	// map 无序：先按创建时间排，保证「保留首次出现的写法」是确定的
+	slices.SortFunc(items, func(a, b *entry) int { return strings.Compare(a.tunnel.CreatedAt, b.tunnel.CreatedAt) })
+
+	r.mu.Lock()
+	seen := map[string]bool{}
+	tags := []string{}
+	for _, e := range items {
+		for _, t := range e.tunnel.Tags {
+			if k := strings.ToLower(t); !seen[k] {
+				seen[k] = true
+				tags = append(tags, t)
+			}
+		}
+	}
+	r.mu.Unlock()
+	slices.SortFunc(tags, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return tags
+}
+
+// SetFavorite 设置收藏状态。收藏与运行状态无关，已断开的也能收藏。
+func (r *Registry) SetFavorite(id string, favorite bool) error {
+	return r.update(id, func(e *entry) error { e.tunnel.Favorite = favorite; return nil })
+}
+
+// SetSite 写入探测到的站点信息，变化时落盘。
+//
+// 条目已不存在时静默忽略（探测是异步的，可能已被删除）。
+// 返回是否真的发生了变化——相同结果不重复写盘，避免每次重连都改写 state.json。
+func (r *Registry) SetSite(id string, site *SiteInfo) bool {
+	r.mu.Lock()
+	e, ok := r.entries[id]
+	changed := ok && !e.tunnel.Site.Equal(site)
+	if changed {
+		e.tunnel.Site = site
+	}
+	r.mu.Unlock()
+	if changed {
+		r.persist()
+	}
+	return changed
+}
+
+// SpawnSiteProbe 后台探测本机服务的标题与图标，完成后写回条目。
+//
+// **探测失败时保留旧值**：目标服务可能只是还没起来或响应慢，
+// 此时把上次的标题清成空白，列表会退化成一排端口号，反而更糟。
+func (r *Registry) SpawnSiteProbe(id string, port uint16) {
+	go func() {
+		if site := r.probeSite(port); site != nil {
+			r.SetSite(id, site)
+		}
+	}()
+}
+
+// SpawnSiteRefresh 启动时校验落盘的站点信息是否仍然准确。
+//
+// 对每条存有站点信息的条目重新探测本机端口：拿到不同的结果就更新，
+// 探测不到则**保留旧值**。与自动重连相互独立：没开自动重连的条目也会被校验。
+func (r *Registry) SpawnSiteRefresh() {
+	r.mu.Lock()
+	var targets []target
+	for id, e := range r.entries {
+		if e.tunnel.Site != nil {
+			targets = append(targets, target{id: id, port: e.tunnel.Port})
+		}
+	}
+	r.mu.Unlock()
+	go func() {
+		for _, t := range targets {
+			if site := r.probeSite(t.port); site != nil {
+				r.SetSite(t.id, site)
+			}
+		}
+	}()
+}
+
+// SetArchived 设置单条记录的归档状态。
+//
+// 归档 = 从「映射」页隐藏，但记录仍在（「历史」页可见、可恢复）。
+// 活跃的映射不允许归档：它还在跑，藏起来会让用户失去断开入口。
+func (r *Registry) SetArchived(id string, archived bool) error {
+	return r.update(id, func(e *entry) error {
+		if archived && e.tunnel.Status.Active() {
+			return newErr(ErrTunnelStillActive)
+		}
+		e.tunnel.Archived = archived
+		return nil
+	})
+}
+
+// ArchiveInactive 归档所有非活跃、未收藏的条目，返回归档条数。
+//
+// 与删除的区别：记录仍保留在「历史」页，只是不再出现在「映射」页。
+// **跳过收藏项**：收藏的映射即使已断开也留在收藏区，这是用户的明确意图
+// （2026-12-07 经用户确认；Rust 版曾漏了这一条，与文档不符）。
+func (r *Registry) ArchiveInactive() int {
+	r.mu.Lock()
+	n := 0
+	for _, e := range r.entries {
+		if !e.tunnel.Status.Active() && !e.tunnel.Archived && !e.tunnel.Favorite {
+			e.tunnel.Archived = true
+			n++
+		}
+	}
+	r.mu.Unlock()
+	if n > 0 {
+		r.persist()
+	}
+	return n
+}
+
+// PurgeArchived 彻底删除所有已归档的记录，返回删除条数。供「历史」页清空使用。
+func (r *Registry) PurgeArchived() int {
+	r.mu.Lock()
+	n := 0
+	for id, e := range r.entries {
+		if e.tunnel.Archived {
+			if e.proc != nil {
+				e.proc.kill()
+			}
+			e.cancelExpiry()
+			delete(r.entries, id)
+			n++
+		}
+	}
+	r.mu.Unlock()
+	if n > 0 {
+		r.persist()
+	}
+	return n
+}
+
+// MarkFailed 把某条隧道标记为失败态（用于恢复失败等场景）。
+func (r *Registry) MarkFailed(id, reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[id]; ok {
+		e.tunnel.Status = Failed(reason)
+		e.tunnel.PublicURL = nil
+		if e.proc != nil {
+			e.proc.kill()
+			e.proc = nil
+		}
+		e.cancelExpiry()
+	}
+}
+
+// List 列出全部隧道，按创建时间倒序。
+func (r *Registry) List() []Tunnel {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	items := make([]Tunnel, 0, len(r.entries))
+	for _, e := range r.entries {
+		t := e.tunnel
+		// 标签恒为数组而非 null，前端不必判空
+		t.Tags = append([]string{}, t.Tags...)
+		items = append(items, t)
+	}
+	slices.SortFunc(items, func(a, b Tunnel) int { return strings.Compare(b.CreatedAt, a.CreatedAt) })
+	return items
+}
+
+// AutoStartFlags 返回各条隧道是否开启了自动重连，键为隧道 id。
+func (r *Registry) AutoStartFlags() map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]bool, len(r.entries))
+	for id, e := range r.entries {
+		out[id] = e.autoStart
+	}
+	return out
+}
+
+// Counts 返回当前计数快照。
+func (r *Registry) Counts() Counts {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := Counts{TotalCreated: r.totalCreated}
+	for _, e := range r.entries {
+		if e.tunnel.Status.Active() {
+			c.Active++
+		}
+	}
+	return c
+}
+
+// AllMetrics 并发抓取各条活跃映射的访问统计，键为隧道 id。
+//
+// 端口在锁内取、HTTP 在锁外抓：抓取期间不能卡住整个列表。
+// 抓不到的条目直接缺席，前端按「无数据」处理。
+func (r *Registry) AllMetrics() map[string]Metrics {
+	r.mu.Lock()
+	ports := map[string]uint16{}
+	for id, e := range r.entries {
+		if e.proc != nil && e.proc.metricsPort != 0 {
+			ports[id] = e.proc.metricsPort
+		}
+	}
+	r.mu.Unlock()
+
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		out = map[string]Metrics{}
+	)
+	for id, port := range ports {
+		wg.Go(func() {
+			if m := FetchMetrics(port); m != nil {
+				mu.Lock()
+				out[id] = *m
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// ShutdownAll 是应用退出时的兜底清理：杀掉所有仍存活的子进程。
+func (r *Registry) ShutdownAll() {
+	// 退出前先落盘，保证最后一次配置变更不丢。
+	r.persist()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.entries {
+		if e.proc != nil {
+			e.proc.kill()
+			e.proc = nil
+		}
+		e.cancelExpiry()
+		e.tunnel.Status = Stopped
+		e.tunnel.PublicURL = nil
+	}
+}

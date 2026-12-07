@@ -2,25 +2,25 @@
  * 桌面端与 Web 控制台共用的类型定义。
  *
  * 单独成文件是为了让两端从同一处导入，字段不会漂移。
- * **这里只放类型，不放任何依赖 Tauri IPC 的代码**——
- * Web 端跑在普通浏览器里，`@tauri-apps/api` 在那里不可用。
+ * **这里只放类型，不放任何依赖 MyGo IPC 的代码**——
+ * Web 端跑在普通浏览器里，桌面端的 Go 绑定在那里不可用。
  */
 
-/** 与 Rust 侧 tunnel::provider::TunnelStatus 对应 */
+/** 与 Go 侧 tunnel.Status 对应 */
 export type TunnelStatus =
   | { kind: "starting" }
   | { kind: "running" }
   | { kind: "stopped" }
   | { kind: "failed"; message: string };
 
-/** 与 Rust 侧 tunnel::provider::SiteInfo 对应 */
+/** 与 Go 侧 store.SiteInfo 对应 */
 export interface SiteInfo {
   title: string | null;
   /** favicon 的 data URI */
   icon: string | null;
 }
 
-/** 与 Rust 侧 tunnel::provider::Tunnel 对应 */
+/** 与 Go 侧 tunnel.Tunnel 对应 */
 export interface Tunnel {
   id: string;
   port: number;
@@ -42,10 +42,10 @@ export interface Tunnel {
 }
 
 /**
- * Web 端可见的映射视图，与 Rust 侧 web::server::WebTunnelView 对应。
+ * Web 端可见的映射视图，与 Go 侧 web.TunnelView 对应。
  *
  * 刻意比 `Tunnel` 少：不含 favicon（可能上百 KB）、不含归档收藏等
- * 桌面端才用得上的字段。收敛发生在 Rust 侧，这里只是把它写清楚。
+ * 桌面端才用得上的字段。收敛发生在 Go 侧，这里只是把它写清楚。
  */
 export interface WebTunnelView {
   id: string;

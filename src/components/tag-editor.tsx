@@ -5,7 +5,7 @@ import { Hint } from "@/components/ui/tooltip";
 import { useAllTags, useSetTags } from "@/hooks/use-tunnels";
 import { cn } from "@/lib/utils";
 
-/** 与 Rust 侧 MAX_TAGS_PER_TUNNEL 对应；超出部分会被后端截断 */
+/** 与 Go 侧 tunnel.MaxTagsPerTunnel 对应；超出部分会被后端截断 */
 const MAX_TAGS = 5;
 const MAX_LENGTH = 12;
 

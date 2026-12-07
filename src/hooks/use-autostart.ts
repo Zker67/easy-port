@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
+import { isAutostartEnabled, setAutostart } from "@/lib/system";
 import { toast } from "sonner";
 
 const KEY = ["autostart"] as const;
 
 /**
- * 系统开机自启（Windows 走注册表 Run 项，由官方 autostart 插件管理）。
+ * 系统开机自启（Windows 走当前用户的注册表 Run 项，由 MyGo 的 App.SetOpenAtLogin 管理）。
  *
  * 注意与隧道的「下次启动时自动映射」是两件事：
  * 这里控制的是「Windows 开机后是否拉起 Easy Port」，
@@ -14,7 +14,7 @@ const KEY = ["autostart"] as const;
 export function useAutostart() {
   return useQuery({
     queryKey: KEY,
-    queryFn: isEnabled,
+    queryFn: isAutostartEnabled,
     staleTime: Infinity,
     retry: false,
   });
@@ -24,8 +24,7 @@ export function useSetAutostart() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (next: boolean) => {
-      if (next) await enable();
-      else await disable();
+      await setAutostart(next);
       return next;
     },
     onSuccess: (next) => {

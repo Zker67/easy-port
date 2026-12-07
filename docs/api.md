@@ -1,56 +1,74 @@
 # API 与接口说明
 
 > 本文件维护项目 API、schema、事件合同和跨模块接口。
-> 这里的「API」主要指前端与 Rust 侧之间的 Tauri command 合同。
+> 这里的「API」主要指前端与 Go 侧之间的 MyGo 绑定合同。
 > Web 远程控制台另有一套内嵌 HTTP 接口，见文末「Web 控制台 HTTP 接口」。
 
-## Tauri command 列表
+## MyGo 绑定列表
 
-前端调用封装在 `src/lib/tunnel-api.ts`，类型与本表一一对应。
+Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册；`mygo generate`（`bun run dev` / `bun run build`
+会自动执行）据此生成 `src/mygo.ts`（不入库）。组件不直接用生成文件，而是经 `src/lib/tunnel-api.ts`、
+`src/lib/system.ts` 调用，类型与本表一一对应。可空参数在 Go 侧是指针，TS 侧是 `T | null`。
 
-| command | 参数 | 返回 | 职责 |
+### `Tunnels`
+
+| 方法 | 参数 | 返回 | 职责 |
 |---|---|---|---|
-| `check_engine` | - | `EngineStatus` | 检测 cloudflared 是否可用及版本（随包内嵌优先，回退 PATH） |
-| `startup_warning` | - | `string \| null` | 启动时读取配置产生的告警，供提示一次 |
-| `url_timeout_secs` | - | `u64` | 建立隧道的最长等待秒数，供前端等待提示引用 |
-| `create_tunnel` | `port: u16`, `label?: string`, `expireMinutes?: u32` | `Tunnel` | 建立映射；同端口已有历史记录时复用该条目。给定 `expireMinutes` 时同时设定定时关闭 |
-| `set_expiry` | `id: string`, `minutes?: u32` | `string \| null` | 设定/取消定时关闭，返回到期时刻；`null`/`0` 表示取消。仅对活跃映射有效 |
-| `stop_tunnel` | `id: string` | - | 断开并回收子进程，条目转为 `stopped` |
-| `remove_tunnel` | `id: string` | - | 移除记录（同时回收进程） |
-| `set_auto_start` | `id: string`, `enabled: bool` | - | 设置该条是否在下次启动时自动重建 |
-| `restore_tunnels` | - | `RestoreOutcome[]` | 重建所有标记自动重连的条目 |
-| `list_tunnels` | - | `Tunnel[]` | 全部条目，按创建时间倒序 |
-| `auto_start_flags` | - | `Record<string, bool>` | 各条自动重连开关状态，键为隧道 id |
-| `set_label` | `id: string`, `label?: string` | - | 修改备注；`null` 或空串即清除。与运行状态无关，随时可改 |
-| `set_tags` | `id: string`, `tags: string[]` | - | 覆盖式设置标签；裁空白、去重（大小写不敏感）、超 5 个截断 |
-| `all_tags` | - | `string[]` | 当前用到的全部标签，按名称排序。从条目现算，无独立标签表 |
-| `set_favorite` | `id: string`, `favorite: bool` | - | 收藏/取消收藏；收藏的条目在映射页单独成区，且不参与「归档已关闭」 |
-| `set_archived` | `id: string`, `archived: bool` | - | 归档/取消归档单条；活跃映射不允许归档 |
-| `archive_inactive` | - | `usize` | 归档所有已断开/失败的条目，返回归档条数 |
-| `purge_archived` | - | `usize` | 彻底删除所有已归档记录，返回删除条数 |
-| `tunnel_metrics` | - | `Record<string, TunnelMetrics>` | 各活跃映射的访问统计，键为隧道 id。抓不到的条目缺席而非报错 |
-| `tunnel_counts` | - | `TunnelCounts` | 活跃数与历史累计数。**不含 Web 控制台**——那个数字的语义是「我暴露了几个自己的服务」 |
+| `checkEngine` | - | `EngineStatus` | 检测 cloudflared 是否可用及版本（随包内嵌优先，回退 PATH） |
+| `startupWarning` | - | `string \| null` | 启动时读取配置产生的告警，供提示一次 |
+| `urlTimeoutSecs` | - | `number` | 建立隧道的最长等待秒数，供前端等待提示引用 |
+| `create` | `port`, `label \| null`, `expireMinutes \| null` | `Tunnel` | 建立映射；同端口已有历史记录时复用该条目。给定 `expireMinutes` 时同时设定定时关闭 |
+| `setExpiry` | `id`, `minutes \| null` | `string \| null` | 设定/取消定时关闭，返回到期时刻；`null`/`0` 表示取消。仅对活跃映射有效 |
+| `stop` | `id` | - | 断开并回收子进程，条目转为 `stopped` |
+| `remove` | `id` | - | 移除记录（同时回收进程） |
+| `setAutoStart` | `id`, `enabled` | - | 设置该条是否在下次启动时自动重建 |
+| `restore` | - | `RestoreOutcome[]` | 重建所有标记自动重连的条目 |
+| `list` | - | `Tunnel[]` | 全部条目，按创建时间倒序 |
+| `autoStartFlags` | - | `Record<string, boolean>` | 各条自动重连开关状态，键为隧道 id |
+| `setLabel` | `id`, `label \| null` | - | 修改备注；`null` 或空串即清除。与运行状态无关，随时可改 |
+| `setTags` | `id`, `tags: string[]` | - | 覆盖式设置标签；裁空白、去重（大小写不敏感）、超 5 个截断 |
+| `allTags` | - | `string[]` | 当前用到的全部标签，按名称排序。从条目现算，无独立标签表 |
+| `setFavorite` | `id`, `favorite` | - | 收藏/取消收藏；收藏的条目在映射页单独成区，且不参与「归档已关闭」 |
+| `setArchived` | `id`, `archived` | - | 归档/取消归档单条；活跃映射不允许归档 |
+| `archiveInactive` | - | `number` | 归档所有已断开/失败且未收藏的条目，返回归档条数 |
+| `purgeArchived` | - | `number` | 彻底删除所有已归档记录，返回删除条数 |
+| `metrics` | - | `Record<string, TunnelMetrics>` | 各活跃映射的访问统计，键为隧道 id。抓不到的条目缺席而非报错 |
+| `counts` | - | `TunnelCounts` | 活跃数与历史累计数。**不含 Web 控制台**——那个数字的语义是「我暴露了几个自己的服务」 |
 
-### Web 远程控制台（仅桌面端可调用）
+### `WebConsole`（Web 远程控制台，仅桌面端可调用）
 
-| command | 参数 | 返回 | 职责 |
+| 方法 | 参数 | 返回 | 职责 |
 |---|---|---|---|
-| `web_console_status` | - | `WebConsoleView` | 配置与运行态；token 只回传「是否已设置」 |
-| `set_web_console_port` | `port: u16` | - | 改监听端口；运行中不允许改，与已有映射撞端口会被拒 |
-| `set_web_console_label` | `label?: string` | - | 改备注 |
-| `regenerate_web_token` | - | `string` | 生成新 token，**明文只在此刻返回一次**；同时作废所有会话 |
-| `set_web_auto_start` | `enabled: bool` | - | 开机是否自动开启。**默认关闭** |
-| `start_web_console` | - | `WebConsoleView` | 起 HTTP 服务并建立隧道 |
-| `restore_web_console` | - | `bool` | 启动时按 `auto_start` 决定是否自动开启，返回是否真的开了 |
-| `stop_web_console` | - | - | 停服 + 杀隧道 + 作废会话 |
+| `status` | - | `WebConsoleView` | 配置与运行态；token 只回传「是否已设置」 |
+| `setPort` | `port` | - | 改监听端口；运行中不允许改，与已有映射撞端口会被拒 |
+| `setLabel` | `label \| null` | - | 改备注 |
+| `regenerateToken` | - | `string` | 生成新 token，**明文只在此刻返回一次**；同时作废所有会话 |
+| `setAutoStart` | `enabled` | - | 开机是否自动开启。**默认关闭** |
+| `start` | - | `WebConsoleView` | 起 HTTP 服务并建立隧道 |
+| `restore` | - | `boolean` | 启动时按 `autoStart` 决定是否自动开启，返回是否真的开了 |
+| `stop` | - | - | 停服 + 杀隧道 + 作废会话 |
 
-**Web 端调不到这些命令**：它走的是内嵌服务的 HTTP 接口，只能开关已有映射。
+**Web 端调不到这些方法**：它走的是内嵌服务的 HTTP 接口，只能开关已有映射。
 控制台不能改自己的配置——否则攻破一次即可把 token 改成攻击者的，永久驻留。
 
-命令统一以 `Result<T, String>` 返回，错误值是已本地化的用户可读文本（源自 `TunnelError`）。
+### `System`（原由 Tauri 插件提供的系统能力）
+
+| 方法 | 参数 | 返回 | 职责 |
+|---|---|---|---|
+| `version` | - | `string` | 应用版本号，取自 `mygo.config.ts` |
+| `openAtLogin` | - | `boolean` | 是否已设置开机自启 |
+| `setOpenAtLogin` | `on` | - | 开启 / 关闭开机自启（当前用户的 Run 项）；开发版拒绝 |
+| `openExternal` | `url` | - | 默认浏览器打开链接；只放行 `http` / `https` |
+| `copyText` | `text` | - | 写入剪贴板 |
+
+### 错误处理
+
+Go 方法返回的 `error` 文本是已本地化的用户可读文案（源自 `tunnel.Error` 等）。MyGo 把它包成 `CallError` 让 Promise 失败，
+`src/lib/ipc.ts` 的 `call()` 在调用层统一取出 `message` 再以纯文本抛出——各 hook 的 `onError: String(err)` 因此照常显示，
+界面上不会出现 `CallError:` 前缀或方法名。
 
 **错误文案约定**：每条错误都应回答「我现在该做什么」。只陈述现象而不给出下一步动作的文案视为缺陷。
-`UrlTimeout(u64)` 携带秒数而非硬编码在文案里，避免与 `cloudflared::URL_TIMEOUT_SECS` 漂移（有单元测试守护）。
+`ErrURLTimeout` 携带秒数而非硬编码在文案里，避免与 `tunnel.URLTimeoutSecs` 漂移（有单元测试守护）。
 
 ## 数据结构
 
@@ -140,7 +158,7 @@ interface EngineStatus {
 
 只有一个 `bundled` 布尔值时，后两行在界面上是同一句话。引擎页靠 `embedded` 才能
 把「你需要装一下」和「本该自带却没成」分开讲。回归测试见
-`cloudflared.rs::内嵌与本次是否用上是两回事`。
+`internal/tunnel/cloudflared_test.go` 的 `Test内嵌与本次是否用上是两回事`。
 
 #### 为什么没有「请求延迟」
 
@@ -151,7 +169,7 @@ interface EngineStatus {
 
 指标端口用 `--metrics 127.0.0.1:0` 让系统分配：cloudflared 默认只在
 20241~20245 里挑，撑不住 5 条以上映射。实际端口由它打印在 stderr 上，
-与公网链接同一路输出，解析时顺带取出（`metrics::parse_metrics_port`）。
+与公网链接同一路输出，解析时顺带取出（`tunnel.ParseMetricsPort`）。
 
 ### 备注（`label`）与标签（`tags`）是两种东西
 
@@ -175,9 +193,9 @@ interface EngineStatus {
 
 ### 站点探测
 
-建立隧道成功后 Rust 侧 `tokio::spawn` 一次探测，**只请求 `http://127.0.0.1:<port>`**
+建立隧道成功后 Go 侧起一个 goroutine 探测一次，**只请求 `http://127.0.0.1:<port>`**
 （见不变量 9），解析 `<title>` 与 favicon 并把图标转成 data URI 写回条目。
-超时 2 秒、HTML 最多读 64 KB、图标最多 128 KB；任一环节失败都返回 `None`，
+超时 2 秒、HTML 最多读 64 KB、图标最多 128 KB；任一环节失败都返回 `nil`；跳转与页面声明的图标地址只跟随本机回环，指向外部主机的一律跳过，
 不影响隧道本身——被映射的目标本来就不一定是网页。
 
 探测是异步的，因此 `create_tunnel` 返回时 `site` 可能还是上次的值（或 `null`），
@@ -200,15 +218,16 @@ interface EngineStatus {
 而旧标题最多是**过时**（还能认出是哪个服务，无害且有用）。
 不要因为两者都是「运行态派生数据」就套用同一套规则。
 
-开机自启不走本项目的 command，由官方 `@tauri-apps/plugin-autostart` 提供
-（`enable` / `disable` / `isEnabled`），封装在 `src/hooks/use-autostart.ts`。
+开机自启由 `System.openAtLogin` / `System.setOpenAtLogin`（MyGo 的 `App.SetOpenAtLogin`）提供，
+封装在 `src/hooks/use-autostart.ts`。
 
-Rust 侧使用 `serde(rename_all = "camelCase")`，`TunnelStatus` 用
-`tag = "kind", content = "message"` 的内部标签表示，前端类型需与之保持一致。
+Go 侧结构体用 camelCase 的 `json` 标签；状态是 `{ kind, message? }`（`message` 只在 failed 时出现）。
+生成的 TS 类型里 `message` 是可选字段，`tunnel-api.ts` 把它显式转成前端的判别联合（failed 必带 `message`），
+组件里 `status.kind === "failed"` 的收窄照常可用。
 
 ## 持久化 schema
 
-落盘文件：app data 目录下的 `state.json`，由 `src-tauri/src/store.rs` 维护。
+落盘文件：应用数据目录（`%APPDATA%\Easy Port\`）下的 `state.json`，由 `internal/store/store.go` 维护。
 
 ```jsonc
 {
@@ -225,7 +244,7 @@ Rust 侧使用 `serde(rename_all = "camelCase")`，`TunnelStatus` 用
       "tags": ["前端", "常用"]
     }
   ],
-  "web": {                 // Web 控制台配置；缺这一段也能读（serde(default)）
+  "web": {                 // Web 控制台配置；缺这一段也能读（按零值处理）
     "port": 17650,
     "label": "家里的电脑",
     "tokenHash": "$argon2id$v=19$...",  // 只存哈希，绝不存明文
@@ -234,7 +253,7 @@ Rust 侧使用 `serde(rename_all = "camelCase")`，`TunnelStatus` 用
 }
 ```
 
-`archived`、`favorite`、`site` 与 `tags` 都用 `serde(default)` 声明，因此**新增这些字段都没有递增 version**：
+`archived`、`favorite`、`site` 与 `tags` 缺失时都按零值读取，因此**新增这些字段都没有递增 version**：
 旧 state.json 缺字段时按 `false` / `null` 处理，可直接读取。后续加字段沿用这个做法。
 
 **刻意不持久化的字段**：`id`（每次运行重新生成）、`publicUrl`、`status`、`expiresAt`。
@@ -242,8 +261,8 @@ Rust 侧使用 `serde(rename_all = "camelCase")`，`TunnelStatus` 用
 `site` 落盘的目的是**启动即有名字可认**，不是长期缓存——见下方「站点探测」的校验规则。
 
 `expiresAt` 不落盘的原因与链接同理：隧道随进程退出即失效，跨重启保留一个到期时间没有意义。
-定时任务由 Rust 侧 `tokio::spawn` 持有 `AbortHandle`；stop / remove / 崩溃 / 复用条目
-四条路径都必须 `abort()` 它，否则旧定时器会在到点时误杀重建后的同 id 隧道。
+定时任务由 Go 侧 `time.AfterFunc` 持有，并带一个递增的代数（generation）；stop / remove / 崩溃 / 复用条目
+四条路径都必须作废它（`entry.cancelExpiry()`），否则旧定时器会在到点时误杀重建后的同 id 隧道。
 
 `publicUrl` 不落盘是硬性约束，原因有二：
 
@@ -264,7 +283,7 @@ Rust 侧使用 `serde(rename_all = "camelCase")`，`TunnelStatus` 用
 | `GET` | `/api/tunnels` | 是 | 列出未归档映射（`WebTunnelView`） |
 | `POST` | `/api/tunnels/:id/start` | 是 | 开启**已有**映射 |
 | `POST` | `/api/tunnels/:id/stop` | 是 | 断开 |
-| `GET` | `/*` | 否 | 静态资源，来自 `include_dir!`，不做路径拼接 |
+| `GET` | `/*` | 否 | 静态资源，来自 `//go:embed` 的 `dist-web/`，不做文件系统路径拼接 |
 
 **暴露面刻意收敛**：没有新建、删除、改配置的接口，更没有改控制台自身的接口。
 `WebTunnelView` 是显式转换而非直接序列化 `Tunnel`——这是一道闸，
@@ -272,10 +291,10 @@ Rust 侧使用 `serde(rename_all = "camelCase")`，`TunnelStatus` 用
 
 安全措施清单（token / 会话 / 限速 / 响应头）见
 [plans/2026-09-10-web-console/02-security.md](../plans/2026-09-10-web-console/02-security.md)，
-回归测试在 `src-tauri/tests/web_console.rs`。
+回归测试在 `internal/web/web_test.go` 与 `auth_test.go`。
 
 ## 变更规则
 
-- 增删 command 时同步更新本表与 `src/lib/tunnel-api.ts`。
-- 改动落盘 schema 必须递增 `version`，并在 `store.rs` 处理旧版本（当前策略：不认识则退回默认值）。
+- 增删绑定方法时同步更新本表与 `src/lib/tunnel-api.ts` / `src/lib/system.ts`。
+- 改动落盘 schema 必须递增 `version`，并在 `internal/store/store.go` 处理旧版本（当前策略：不认识则退回默认值）。
 - API 或 schema 变更应写清兼容性影响；计划阶段草案写入 `plans/`，定稿后同步到本文件。

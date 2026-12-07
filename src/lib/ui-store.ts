@@ -17,8 +17,8 @@ export const SIDEBAR_SNAP_WIDTH = 110;
  * 纯客户端 UI 状态。
  *
  * 与 TanStack Query 的分工（见 README 技术选型）：
- * Query 管 Rust 侧的数据，这里只管「用户怎么摆布界面」这类本地偏好。
- * 因此走 localStorage 而不是 `state.json`——它既不需要 Rust 侧知道，
+ * Query 管 Go 侧的数据，这里只管「用户怎么摆布界面」这类本地偏好。
+ * 因此走 localStorage 而不是 `state.json`——它既不需要 Go 侧知道，
  * 也不该混进隧道配置里。
  */
 type UiState = {

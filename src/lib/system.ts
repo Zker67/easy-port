@@ -1,0 +1,23 @@
+import { System } from "@/mygo";
+
+import { call } from "./ipc";
+
+/**
+ * 系统能力：原来由 Tauri 插件提供，现在由 Go 侧 System 服务提供。
+ * 组件只依赖这里，不直接依赖生成的 src/mygo.ts。
+ */
+
+/** 用默认浏览器打开链接（Go 侧只放行 http / https） */
+export const openUrl = (url: string) => call(System.openExternal(url));
+
+/** 写入剪贴板 */
+export const writeText = (text: string) => call(System.copyText(text));
+
+/** 应用版本号，取自 mygo.config.ts */
+export const getVersion = () => call(System.version());
+
+/** 是否已设置开机自启 */
+export const isAutostartEnabled = () => call(System.openAtLogin());
+
+/** 开启 / 关闭开机自启；开发版会被 Go 侧拒绝 */
+export const setAutostart = (on: boolean) => call(System.setOpenAtLogin(on));

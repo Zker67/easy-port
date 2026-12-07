@@ -30,14 +30,15 @@
 |---|---|---|
 | 前端 | React 19 + TypeScript + Vite | 桌面端 WebView 界面 |
 | 样式 | Tailwind CSS 4 + shadcn/ui | 组件与设计系统 |
-| 状态 | Zustand（客户端）+ TanStack Query（隧道状态轮询） | 客户端 UI 状态与 Rust 侧数据分离 |
-| 后端 | Tauri 2（Rust） | 子进程生命周期管理、stdout 解析、IPC |
-| Web 控制台 | axum（进程内）+ Preact | 手机端远程开关映射，独立打包为 11.6 KB gzip |
+| 状态 | Zustand（客户端）+ TanStack Query（隧道状态轮询） | 客户端 UI 状态与 Go 侧数据分离 |
+| 桌面容器 | MyGo 1.0.0-beta.2 | 窗口（系统标题栏按钮）、Go ↔ TypeScript 绑定、开机自启、剪贴板、打包 |
+| 后端 | Go 1.27 | 子进程生命周期管理、stderr 解析、Job Object 兜底 |
+| Web 控制台 | Go `net/http`（进程内）+ Preact | 手机端远程开关映射，独立打包为 11.6 KB gzip |
 | 穿透引擎 | cloudflared Quick Tunnel | 免服务器、免注册，自动分配 `*.trycloudflare.com` 域名 |
-| 数据存储 | 本地 JSON 文件（`tauri-plugin-fs` app data 目录） | 仅存隧道配置与计数，数据量小，不引入数据库 |
-| 自动化 | `tsc` 类型检查 + `oxlint` + `cargo check` | 详见 [docs/operations.md](./docs/operations.md) |
+| 数据存储 | 本地 JSON 文件（应用数据目录下的 `state.json`） | 仅存隧道配置与计数，数据量小，不引入数据库 |
+| 自动化 | `tsc` 类型检查 + `oxlint` + `go vet` + `go test` | 详见 [docs/operations.md](./docs/operations.md) |
 
-> **不引入的依赖**：独立后端进程（进程管理在 Rust 侧，不额外拉 Node；Web 控制台是进程内的内嵌 axum 服务）、SQLite/Drizzle（持久化数据量极小，JSON 足够）。见 [AGENTS.md](./AGENTS.md) 的项目不变量。
+> **不引入的依赖**：独立后端进程（进程管理在 Go 侧，不额外拉 Node；Web 控制台是进程内的 `net/http` 服务）、SQLite/Drizzle（持久化数据量极小，JSON 足够）。见 [AGENTS.md](./AGENTS.md) 的项目不变量。
 
 ## 功能特性
 
@@ -80,8 +81,8 @@
 
 | 形态 | 文件 | 体积 | 说明 |
 |---|---|---|---|
-| 安装版 | `EasyPort_<版本>_x64-setup.exe` | 约 16 MB | 常规安装，带开始菜单项与卸载入口 |
-| 免安装版 | `EasyPort-免安装.exe` | 约 60 MB | 单文件，拷到哪都能直接双击运行 |
+| 安装版 | `easyport-setup-<版本>-amd64.exe` | 约 18 MB | 按用户安装，带开始菜单项与卸载入口 |
+| 免安装版 | `EasyPort.exe` | 约 66 MB | 单文件，拷到哪都能直接双击运行 |
 
 两者都**已内置 `cloudflared`**，下载即用，无需任何额外步骤。
 
@@ -101,26 +102,28 @@ winget install --id Cloudflare.cloudflared
 
 ### 开发
 
+需要 Go 1.27+ 与 Bun。完整命令与构建顺序见 [docs/operations.md](./docs/operations.md)。
+
 ```bash
 # 安装依赖
-npm install
+bun install
 
 # 获取穿透引擎二进制（不入库，构建前必跑一次）
-node scripts/fetch-cloudflared.mjs
+bun scripts/fetch-cloudflared.mjs
 
-# 产出 Web 控制台前端（不入库；`npm run build` 已包含这一步，
-# 但直接跑 cargo 前需单独执行——缺了 dist-web/ 编译期就失败）
-npm run build:web
+# 产出 Web 控制台前端（不入库；编译期就要用到，缺了 dist-web/ 直接编译失败）
+bun run build:console
 
-# 启动开发环境
-npm run tauri dev
+# 启动开发环境（起 Vite、生成 src/mygo.ts、编译并启动开发版）
+bun run dev
 
-# 类型检查与 lint
-npm run build
-npm run lint
+# 类型检查、lint 与 Go 测试
+bun run typecheck
+bun run lint
+CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go test ./...
 
-# 构建产物
-npm run tauri build
+# 构建产物（build/windows-amd64/ 下的 exe 与安装包）
+bun run build
 ```
 
 ## 配置说明
@@ -171,13 +174,14 @@ npm run tauri build
 | 阶段 | 目标 | 状态 |
 |---|---|---|
 | M0 | 文档骨架与技术选型定稿 | ✅ |
-| M1 | Tauri + React 工程初始化，`cloudflared` 可用性检测 | ✅ |
+| M1 | 桌面 + React 工程初始化，`cloudflared` 可用性检测 | ✅ |
 | M2 | 单条隧道：创建 / 解析链接 / 断开 | ✅ |
 | M3 | 多隧道并发管理 + 活跃数量与累计计数 | ✅ |
 | M4 | 配置持久化、开机恢复、错误态处理 | ✅ |
 | M5 | 打包与开源发布 | ✅ |
 | M6 | 界面外壳重构：自建标题栏 / 侧栏 / tooltip，引擎内嵌进单文件 | ✅ |
 | M7 | 端口成为持久单位：备注与标签、分区筛选、站点识别 | ✅ |
-| M8 | Web 远程控制台：内嵌 axum + token 鉴权，手机端开关映射 | ✅ |
+| M8 | Web 远程控制台：内嵌 HTTP 服务 + token 鉴权，手机端开关映射 | ✅ |
+| M9 | 宿主从 Tauri 2（Rust）迁移到 MyGo 1.0（Go），窗口改用系统标题栏按钮 | 待验收 |
 
 详见 [plans/README.md](./plans/README.md)。

@@ -1,13 +1,13 @@
 /**
- * 下载 cloudflared 到 src-tauri/binaries/，供 Tauri 以 sidecar 方式随包分发。
+ * 下载 cloudflared 到 binaries/，由 Go 的 //go:embed 编进主程序（不变量 4）。
  *
  * 存在原因：二进制约 53 MB，不入库（见 .gitignore）。构建前跑一次即可，
- * 已存在且版本匹配时跳过下载。
+ * 已存在时跳过下载。文件名按 Go 的 GOOS-GOARCH 命名，与 embed_engine_*.go 对应。
  *
  * 用法：
- *   node scripts/fetch-cloudflared.mjs          # 下载默认版本
- *   node scripts/fetch-cloudflared.mjs 2026.9.0 # 指定版本
- *   node scripts/fetch-cloudflared.mjs --local  # 从本机已安装的 cloudflared 复制
+ *   bun scripts/fetch-cloudflared.mjs          # 下载最新版
+ *   bun scripts/fetch-cloudflared.mjs 2026.9.0 # 指定版本
+ *   bun scripts/fetch-cloudflared.mjs --local  # 从本机已安装的 cloudflared 复制
  */
 import { execFileSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, copyFileSync } from "node:fs";
@@ -17,38 +17,29 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const BIN_DIR = join(ROOT, "src-tauri", "binaries");
+const BIN_DIR = join(ROOT, "binaries");
 
-/** 与构建机一致的 target triple，Tauri 用它匹配 sidecar 文件名 */
-function targetTriple() {
-  return execFileSync("rustc", ["--print", "host-tuple"], {
-    encoding: "utf8",
-  }).trim();
+/** 与 Go 一致的平台名：GOOS-GOARCH */
+function goPlatform() {
+  const os = { win32: "windows", darwin: "darwin", linux: "linux" }[process.platform];
+  const arch = { x64: "amd64", arm64: "arm64" }[process.arch];
+  if (!os || !arch) throw new Error(`不支持的平台：${process.platform}-${process.arch}`);
+  return `${os}-${arch}`;
 }
 
-/** cloudflared 官方发布产物的平台映射 */
-function assetName(triple) {
-  if (triple.includes("windows")) {
-    return triple.startsWith("aarch64")
-      ? "cloudflared-windows-arm64.exe"
-      : "cloudflared-windows-amd64.exe";
-  }
-  if (triple.includes("darwin")) {
+/** cloudflared 官方发布产物名。官方产物恰好也按 GOOS-GOARCH 命名 */
+function assetName(platform) {
+  if (platform.startsWith("darwin")) {
     // macOS 官方只发 .tgz，需要额外解包，这里先不自动处理
-    throw new Error(
-      "macOS 请手动下载并解包 cloudflared-darwin-amd64.tgz 到 src-tauri/binaries/",
-    );
+    throw new Error(`macOS 请手动下载并解包 cloudflared-${platform}.tgz 到 binaries/`);
   }
-  return triple.startsWith("aarch64")
-    ? "cloudflared-linux-arm64"
-    : "cloudflared-linux-amd64";
+  return `cloudflared-${platform}${platform.startsWith("windows") ? ".exe" : ""}`;
 }
 
 async function main() {
   const args = process.argv.slice(2);
-  const triple = targetTriple();
-  const ext = triple.includes("windows") ? ".exe" : "";
-  const target = join(BIN_DIR, `cloudflared-${triple}${ext}`);
+  const platform = goPlatform();
+  const target = join(BIN_DIR, assetName(platform));
 
   mkdirSync(BIN_DIR, { recursive: true });
 
@@ -71,7 +62,7 @@ async function main() {
 
   const version = args.find((a) => !a.startsWith("--")) ?? "latest";
   const tag = version === "latest" ? "latest/download" : `download/${version}`;
-  const url = `https://github.com/cloudflare/cloudflared/releases/${tag}/${assetName(triple)}`;
+  const url = `https://github.com/cloudflare/cloudflared/releases/${tag}/${assetName(platform)}`;
 
   console.log(`下载 ${url}`);
   const res = await fetch(url, { redirect: "follow" });

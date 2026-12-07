@@ -1,7 +1,7 @@
 import type { WebTunnelView } from "@shared/tunnel-types";
 
 /**
- * Web 端与内嵌服务之间是普通 HTTP JSON，不是 Tauri IPC。
+ * Web 端与内嵌服务之间是普通 HTTP JSON，不是 MyGo 的 Go 绑定。
  *
  * 会话走 HttpOnly cookie，因此这里不碰任何 token——
  * 前端读不到也不该读（读得到就意味着 XSS 能偷走）。

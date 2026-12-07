@@ -61,7 +61,7 @@ export function useAutoStartFlags() {
   });
 }
 
-/** 建立隧道的最长等待秒数，来自 Rust 侧常量 */
+/** 建立隧道的最长等待秒数，来自 Go 侧常量 */
 export function useUrlTimeoutSecs() {
   const query = useQuery({
     queryKey: ["url-timeout"] as const,
@@ -76,7 +76,7 @@ export function useUrlTimeoutSecs() {
  *
  * 存在原因：cloudflared 最长可能等 30 秒，期间界面上只有一个转圈，
  * 用户的合理判断是「卡死了」而不是「在等」。这里纯前端计时，
- * 不改建立流程，也不需要 Rust 侧回报进度。
+ * 不改建立流程，也不需要 Go 侧回报进度。
  */
 export function useWaitingHint(active: boolean, timeoutSecs: number): string | null {
   const [elapsed, setElapsed] = useState(0);
@@ -161,7 +161,7 @@ export function formatDuration(minutes: number): string {
 /**
  * 到期倒计时文本，每秒刷新；`expiresAt` 为空时返回 null。
  *
- * 只做展示，真正的断开由 Rust 侧定时任务负责——
+ * 只做展示，真正的断开由 Go 侧定时任务负责——
  * 前端计时不可靠（窗口最小化、系统休眠都会影响），不能拿它当执行依据。
  */
 export function useCountdown(expiresAt: string | null): string | null {

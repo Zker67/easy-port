@@ -2,16 +2,19 @@
 node_modules/
 dist/
 dist-ssr/
-# Web 控制台构建产物，由 npm run build:web 生成后编进 Rust 二进制
+# Web 控制台构建产物，由 bun run build:console 生成后编进 Go 程序
 dist-web/
 *.local
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Rust / Tauri
-src-tauri/target/
-src-tauri/gen/
+# MyGo / Go
+/build/
+/.mygo/
+mygo_windows_*.syso
+# 由 mygo generate 生成（mygo dev / mygo build 会自动重新生成）
+src/mygo.ts
 
 # 编辑器与系统
 .DS_Store
@@ -29,5 +32,5 @@ Thumbs.db
 _work/
 outputs/
 
-# 随包分发的 cloudflared（约 53 MB），由 scripts/fetch-cloudflared.mjs 下载，不入库
-src-tauri/binaries/
+# 编进主程序的 cloudflared（约 53 MB），由 scripts/fetch-cloudflared.mjs 下载，不入库
+binaries/

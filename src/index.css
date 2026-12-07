@@ -108,6 +108,17 @@
     user-select: text;
   }
 
+  /* 标题栏（不变量 8）：MyGo 隐藏了系统标题栏，整条由页面绘制。
+     --app-region 是 MyGo 识别的拖拽区声明（可继承，按钮等控件照常可点）；
+     --mygo-titlebar-* 由 MyGo 在 :root 上提供，右侧留白就是系统窗口按钮的宽度，
+     全屏时变为 0。取不到（如在普通浏览器里预览）时退回固定值。 */
+  .app-titlebar {
+    --app-region: drag;
+    height: var(--mygo-titlebar-height, 40px);
+    padding-left: max(0.75rem, var(--mygo-titlebar-inset-left, 0px));
+    padding-right: var(--mygo-titlebar-inset-right, 0px);
+  }
+
   /* 彻底隐藏原生数字步进箭头：步进一律由自建的 NumberField 按钮提供，
      避免浏览器绘制的箭头不受主题 token 控制、深浅色下观感不一致。 */
   .no-spinner::-webkit-outer-spin-button,
@@ -126,7 +137,7 @@
      WebView2 的原生滚动条是浅色系统样式，深色主题下会在内容区右侧
      留一条刺眼的灰白带，且宽度与圆角都不受主题控制。
 
-     只覆写 WebKit 伪元素：Tauri 在 Windows 上跑 WebView2（Chromium 内核），
+     只覆写 WebKit 伪元素：MyGo 在 Windows 上跑 WebView2（Chromium 内核），
      这套选择器就是生效的那套。不用 `scrollbar-width` / `scrollbar-color`
      标准属性——它们只能调粗细和两个颜色，做不出「悬停才变明显」的效果，
      而且两套同时写会在 Firefox 内核下互相打架。 */

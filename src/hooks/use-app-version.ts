@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { getVersion } from "@tauri-apps/api/app";
+import { getVersion } from "@/lib/system";
 
 /**
- * 应用版本号，取自 `tauri.conf.json`。
+ * 应用版本号，取自 `mygo.config.ts`。
  *
- * 不在前端硬编码：版本号已经在 `tauri.conf.json` / `Cargo.toml` / `package.json`
- * 三处维护，再抄一份到 TSX 里必然漂移。读不到时返回 null，
+ * 不在前端硬编码：版本号已经在 `mygo.config.ts` / `package.json`
+ * 两处维护，再抄一份到 TSX 里必然漂移。读不到时返回 null，
  * 由调用方决定不显示——版本号不是关键信息，缺了不该让界面出错。
  */
 export function useAppVersion(): string | null {

@@ -1,0 +1,118 @@
+package tunnel
+
+// 测试辅助：测试二进制按环境变量把自己当成别的程序再启动一次，
+// 用来代替 cloudflared、充当被强杀的父进程等。不依赖本机装了 node / sleep。
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/Zker67/easy-port/internal/store"
+)
+
+const helperEnv = "EASY_PORT_TEST_HELPER"
+
+func TestMain(m *testing.M) {
+	switch os.Getenv(helperEnv) {
+	case "":
+		os.Exit(m.Run())
+	case "sleep":
+		// 长睡的子进程，代替 cloudflared
+		time.Sleep(10 * time.Minute)
+	case "fake-engine":
+		// 按 cloudflared 的真实输出顺序：先链接，后指标端口，然后一直活着
+		fmt.Fprintln(os.Stderr, "INF Requesting new quick Tunnel on trycloudflare.com...")
+		fmt.Fprintln(os.Stderr, "INF |  https://fake-quick-tunnel.trycloudflare.com  |")
+		fmt.Fprintln(os.Stderr, "INF Starting metrics server on 127.0.0.1:55216/metrics")
+		time.Sleep(10 * time.Minute)
+	case "exit-early":
+		fmt.Fprintln(os.Stderr, "ERR failed to start")
+		os.Exit(1)
+	case "job-probe":
+		// 起一个长睡的子进程并绑进 Job，打印其 pid 后挂起，等测试从外部强杀本进程
+		child := helperCommand("sleep")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		AssignJob(child.Process.Pid)
+		fmt.Println(child.Process.Pid)
+		time.Sleep(2 * time.Minute)
+	}
+	os.Exit(0)
+}
+
+// helperCommand 返回以指定模式启动测试二进制自身的命令。
+func helperCommand(mode string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), helperEnv+"="+mode)
+	hideWindow(cmd)
+	return cmd
+}
+
+// spawnDummy 拉起一个长睡的子进程，包装成 Spawned 交给注册表。
+func spawnDummy(t *testing.T) *Spawned {
+	t.Helper()
+	cmd := helperCommand("sleep")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill() })
+	return &Spawned{Cmd: cmd, PublicURL: "https://placeholder.trycloudflare.com"}
+}
+
+// fakeProvider 用测试二进制假扮引擎，走与真实 cloudflared 相同的 spawnProgram 路径。
+type fakeProvider struct{ mode string }
+
+func (f fakeProvider) Spawn(uint16) (*Spawned, error) {
+	mode := f.mode
+	if mode == "" {
+		mode = "fake-engine"
+	}
+	return spawnCmd(helperCommand(mode))
+}
+
+func (fakeProvider) CheckEngine() EngineStatus { return EngineStatus{Engine: "fake"} }
+
+// newTestRegistry 构造一个落盘到临时目录、不探测真实网络的注册表。
+func newTestRegistry(t *testing.T, dir string) *Registry {
+	t.Helper()
+	r, _ := NewRegistry(store.InDir(dir), fakeProvider{})
+	r.isListening = func(uint16) bool { return true }
+	r.probeSite = func(uint16) *SiteInfo { return nil }
+	return r
+}
+
+func runningTunnel(port uint16, createdAt string) Tunnel {
+	u := "https://example.trycloudflare.com"
+	l := "it"
+	return Tunnel{ID: newID(), Port: port, Label: &l, PublicURL: &u, Status: Running, CreatedAt: createdAt, Tags: []string{}}
+}
+
+// addStopped 直接塞一条已断开的记录，不拉进程。
+func addStopped(r *Registry, port uint16, createdAt string) string {
+	t := runningTunnel(port, createdAt)
+	t.Status = Stopped
+	t.PublicURL = nil
+	r.mu.Lock()
+	r.entries[t.ID] = &entry{tunnel: t}
+	r.mu.Unlock()
+	return t.ID
+}
+
+func waitFor(t *testing.T, d time.Duration, cond func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return cond()
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }
