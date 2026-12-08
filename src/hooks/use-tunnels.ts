@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useInvalidateRecords } from "@/hooks/use-cloudflare";
 import { tunnelApi, webApi } from "@/lib/tunnel-api";
 
 const KEYS = {
@@ -201,13 +202,53 @@ export function useStopTunnel() {
 
 export function useRemoveTunnel() {
   const invalidate = useInvalidate();
+  const invalidateRecords = useInvalidateRecords();
   return useMutation({
     mutationFn: ({ id }: { id: string; port: number }) => tunnelApi.remove(id),
     onSuccess: (_data, { port }) => {
-      invalidate();
       toast.success(`端口 ${port} 的记录已移除`);
     },
     onError: (err: string) => toast.error(String(err)),
+    // 失败也要刷新：绑定了自有域名的条目会先被断开，再因云端清理失败而保留
+    onSettled: () => {
+      invalidate();
+      invalidateRecords();
+    },
+  });
+}
+
+/** 绑定自有域名。运行中的映射会断开后用新域名重连 */
+export function useBindDomain() {
+  const invalidate = useInvalidate();
+  const invalidateRecords = useInvalidateRecords();
+  return useMutation({
+    mutationFn: ({ id, zoneId, sub }: { id: string; zoneId: string; sub: string }) =>
+      tunnelApi.bindDomain(id, zoneId, sub),
+    onSuccess: (tunnel) => {
+      toast.success(`已绑定 ${tunnel.hostname}`);
+    },
+    onError: (err: string) => toast.error(String(err)),
+    onSettled: () => {
+      invalidate();
+      invalidateRecords();
+    },
+  });
+}
+
+/** 解绑自有域名，同时删掉 Cloudflare 上的隧道与 DNS 记录 */
+export function useUnbindDomain() {
+  const invalidate = useInvalidate();
+  const invalidateRecords = useInvalidateRecords();
+  return useMutation({
+    mutationFn: ({ id }: { id: string; hostname: string }) => tunnelApi.unbindDomain(id),
+    onSuccess: (_t, { hostname }) => {
+      toast.success(`已解绑 ${hostname}，Cloudflare 上的记录已删除`);
+    },
+    onError: (err: string) => toast.error(String(err)),
+    onSettled: () => {
+      invalidate();
+      invalidateRecords();
+    },
   });
 }
 
@@ -283,13 +324,18 @@ export function useArchiveInactive() {
 /** 彻底删除所有已归档记录（历史页的「清空」） */
 export function usePurgeArchived() {
   const invalidate = useInvalidate();
+  const invalidateRecords = useInvalidateRecords();
   return useMutation({
     mutationFn: tunnelApi.purgeArchived,
     onSuccess: (count) => {
-      invalidate();
       toast.success(count > 0 ? `已删除 ${count} 条记录` : "没有可删除的记录");
     },
     onError: (err: string) => toast.error(String(err)),
+    // 部分失败时其余记录已删掉，同样要刷新
+    onSettled: () => {
+      invalidate();
+      invalidateRecords();
+    },
   });
 }
 
@@ -331,7 +377,7 @@ export function useRestoreOnLaunch(enabled: boolean) {
 
       invalidate();
       const ok = outcomes.filter((o) => o.ok).length;
-      if (ok > 0) toast.success(`已自动重连 ${ok} 条映射（链接为新分配）`);
+      if (ok > 0) toast.success(`已自动重连 ${ok} 条映射（随机链接为新分配，自有域名不变）`);
       for (const failed of outcomes.filter((o) => !o.ok)) {
         toast.error(`端口 ${failed.port} 自动重连失败：${failed.error}`);
       }

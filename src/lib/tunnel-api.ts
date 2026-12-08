@@ -1,4 +1,5 @@
 import {
+  Cloudflare,
   Tunnels,
   WebConsole,
   type Status as GoTunnelStatus,
@@ -18,6 +19,9 @@ import type { Tunnel, TunnelStatus } from "./tunnel-types";
 
 // 以下类型由 Go 侧结构体生成（src/mygo.ts），这里起回原来的名字，调用方不用改。
 export type {
+  CloudflareStatus,
+  CloudflareRecord as DnsRecord,
+  Zone,
   Counts as TunnelCounts,
   EngineStatus,
   Metrics as TunnelMetrics,
@@ -83,12 +87,37 @@ export const tunnelApi = {
   /** 归档所有已断开/失败的记录，返回归档条数 */
   archiveInactive: () => call(Tunnels.archiveInactive()),
 
-  /** 彻底删除所有已归档的记录，返回删除条数 */
+  /** 彻底删除所有已归档的记录，返回删除条数。绑定了自有域名的会先删云端资源 */
   purgeArchived: () => call(Tunnels.purgeArchived()),
+
+  /** 绑定自有域名 sub.<域名>；运行中的会切到新域名重连 */
+  bindDomain: (id: string, zoneId: string, sub: string) =>
+    call(Tunnels.bindDomain(id, zoneId, sub)).then(toTunnel),
+
+  /** 解绑自有域名并删掉 Cloudflare 上的隧道与 DNS 记录；运行中的改回随机链接 */
+  unbindDomain: (id: string) => call(Tunnels.unbindDomain(id)).then(toTunnel),
 
   counts: () => call(Tunnels.counts()),
 
   metrics: () => call(Tunnels.metrics()),
+};
+
+/**
+ * 自有域名的 Cloudflare 账号配置。只在桌面端可用；Token 只进不出。
+ */
+export const cloudflareApi = {
+  status: () => call(Cloudflare.status()),
+
+  /** 校验并加密保存 Token，返回账号下的域名 */
+  setToken: (token: string) => call(Cloudflare.setToken(token)),
+
+  /** 移除 Token；仍有绑定时会被拒绝 */
+  clearToken: () => call(Cloudflare.clearToken()),
+
+  zones: () => call(Cloudflare.zones()),
+
+  /** 域名下占用主机名的 A / AAAA / CNAME 记录，只读 */
+  records: (zoneId: string) => call(Cloudflare.records(zoneId)),
 };
 
 /** 与 Go 侧 web.Status 对应 */

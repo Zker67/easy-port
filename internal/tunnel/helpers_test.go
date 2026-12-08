@@ -29,6 +29,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "INF |  https://fake-quick-tunnel.trycloudflare.com  |")
 		fmt.Fprintln(os.Stderr, "INF Starting metrics server on 127.0.0.1:55216/metrics")
 		time.Sleep(10 * time.Minute)
+	case "fake-named":
+		// 按 Named Tunnel 的真实输出：没有链接，连上边缘后打印 Registered tunnel connection。
+		// 运行 Token 必须经环境变量到达，命令行里不该有它
+		if os.Getenv("TUNNEL_TOKEN") == "" {
+			fmt.Fprintln(os.Stderr, "ERR no token")
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "INF Starting tunnel tunnelID=00000000-0000-0000-0000-000000000000")
+		fmt.Fprintln(os.Stderr, "INF Starting metrics server on 127.0.0.1:55217/metrics")
+		fmt.Fprintln(os.Stderr, "INF Registered tunnel connection connIndex=0 event=0 protocol=quic")
+		time.Sleep(10 * time.Minute)
 	case "exit-early":
 		fmt.Fprintln(os.Stderr, "ERR failed to start")
 		os.Exit(1)
@@ -65,7 +76,7 @@ func spawnDummy(t *testing.T) *Spawned {
 }
 
 // fakeProvider 用测试二进制假扮引擎，走与真实 cloudflared 相同的 spawnProgram 路径。
-type fakeProvider struct{ mode string }
+type fakeProvider struct{ mode, namedMode string }
 
 func (f fakeProvider) Spawn(uint16) (*Spawned, error) {
 	mode := f.mode
@@ -73,6 +84,17 @@ func (f fakeProvider) Spawn(uint16) (*Spawned, error) {
 		mode = "fake-engine"
 	}
 	return spawnCmd(helperCommand(mode))
+}
+
+// SpawnNamed 用假引擎走与真实 SpawnNamed 相同的就绪判定；token 照真实方式经环境变量传入。
+func (f fakeProvider) SpawnNamed(token, hostname string) (*Spawned, error) {
+	mode := f.namedMode
+	if mode == "" {
+		mode = "fake-named"
+	}
+	cmd := helperCommand(mode)
+	cmd.Env = append(cmd.Env, "TUNNEL_TOKEN="+token)
+	return spawnNamedCmd(cmd, hostname)
 }
 
 func (fakeProvider) CheckEngine() EngineStatus { return EngineStatus{Engine: "fake"} }

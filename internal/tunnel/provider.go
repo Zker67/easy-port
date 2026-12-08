@@ -62,7 +62,10 @@ type Tunnel struct {
 	Label *string `json:"label"`
 	// PublicURL 仅在 running 时非空。
 	PublicURL *string `json:"publicUrl"`
-	Status    Status  `json:"status"`
+	// Hostname 是绑定的自有域名（如 demo.example.com），nil 表示用随机链接。
+	// 与 PublicURL 不同，它跨重启保留：断开时也在，供界面显示「重连后还是这个地址」。
+	Hostname *string `json:"hostname"`
+	Status   Status  `json:"status"`
 	// CreatedAt 是 RFC 3339 时间；恢复出的条目为 restored-NNNN。
 	CreatedAt string `json:"createdAt"`
 	// ExpiresAt 是定时关闭的到期时刻（RFC 3339），纯运行态、不落盘。
@@ -111,6 +114,9 @@ type Provider interface {
 	// Spawn 为本机端口拉起一条隧道，等待并返回公网链接。
 	// 失败时必须确保子进程已被回收（不变量 5）。
 	Spawn(port uint16) (*Spawned, error)
+	// SpawnNamed 用运行 Token 拉起一条已在云端配置好转发规则的隧道，
+	// 连上边缘后返回，链接为 https://<hostname>。失败时同样必须回收子进程。
+	SpawnNamed(token, hostname string) (*Spawned, error)
 	// CheckEngine 检查引擎是否可用。
 	CheckEngine() EngineStatus
 }
@@ -128,6 +134,12 @@ const (
 	ErrSpawnFailed
 	ErrURLTimeout
 	ErrIO
+	ErrDomainsNotConfigured
+	ErrAlreadyBound
+	ErrNotBound
+	ErrBusy
+	ErrDomainCleanup
+	ErrConnectTimeout
 )
 
 // Error 是 provider 无关的错误。
@@ -160,6 +172,18 @@ func (e *Error) Error() string {
 	case ErrURLTimeout:
 		// 秒数由 URLTimeoutSecs 传入，避免文案与实际超时漂移。
 		return fmt.Sprintf("%d 秒内未能获取公网链接。请检查网络能否访问 Cloudflare，稍后重试", e.Secs)
+	case ErrConnectTimeout:
+		return fmt.Sprintf("%d 秒内没能连上 Cloudflare。请检查网络后重试；若一直失败，可解绑后重新绑定", e.Secs)
+	case ErrDomainsNotConfigured:
+		return "还没有填写 Cloudflare API Token，请先到「设置」里填写"
+	case ErrAlreadyBound:
+		return "这条映射已经绑定了域名，请先解绑再换"
+	case ErrNotBound:
+		return "这条映射没有绑定域名"
+	case ErrBusy:
+		return "这条映射正在绑定或解绑域名，请稍候再试"
+	case ErrDomainCleanup:
+		return "映射已断开，但 Cloudflare 上的隧道或 DNS 记录没删掉（" + e.Detail + "）。记录已保留，稍后再删一次即可"
 	default:
 		return e.Detail
 	}

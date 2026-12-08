@@ -1,6 +1,6 @@
 package tunnel
 
-// cloudflared Quick Tunnel 的具体实现。
+// cloudflared 的具体实现：Quick Tunnel（随机链接，Spawn）与远程管理的 Named Tunnel（自有域名，SpawnNamed）。
 //
 // 关键事实（踩坑点，勿改）：
 //  1. cloudflared 把公网链接打印在 **stderr**，不是 stdout。
@@ -248,9 +248,48 @@ func (Cloudflared) Spawn(port uint16) (*Spawned, error) {
 	))
 }
 
+// SpawnNamed 用运行 Token 拉起一条远程管理的 Named Tunnel（自有域名）。
+//
+// 转发规则（hostname → localhost:端口）已在绑定时写到云端，这里只负责连上边缘。
+// Token 经环境变量 TUNNEL_TOKEN 传入而不是 --token：命令行在任务管理器等处人人可见，环境变量不会。
+// Named Tunnel 不打印链接，以 stderr 出现 "Registered tunnel connection" 视为可用。
+func (Cloudflared) SpawnNamed(token, hostname string) (*Spawned, error) {
+	cmd := command(program(),
+		"tunnel",
+		"--no-autoupdate",
+		"--metrics", "127.0.0.1:0",
+		"run",
+	)
+	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+token)
+	return spawnNamedCmd(cmd, hostname)
+}
+
+// namedReadyMarker 是 cloudflared 与边缘建立首条连接时打印的日志片段。
+const namedReadyMarker = "Registered tunnel connection"
+
+// spawnNamedCmd 是 SpawnNamed 的通用部分，便于测试用假引擎驱动。
+func spawnNamedCmd(cmd *exec.Cmd, hostname string) (*Spawned, error) {
+	u := "https://" + hostname
+	return spawnWith(cmd, func(line string) (string, bool) {
+		if strings.Contains(line, namedReadyMarker) {
+			return u, true
+		}
+		return "", false
+	}, "cloudflared 未能连上隧道即退出。Token 可能已失效，可解绑后重新绑定", ErrConnectTimeout)
+}
+
 // spawnCmd 是 Spawn 的通用部分：拉起进程、绑 Job、从 stderr 等链接。
 // 独立出来便于测试用假引擎驱动同一条路径。
 func spawnCmd(cmd *exec.Cmd) (*Spawned, error) {
+	return spawnWith(cmd, func(line string) (string, bool) {
+		m := urlRe.FindString(line)
+		return m, m != ""
+	}, "cloudflared 未输出公网链接即退出", ErrURLTimeout)
+}
+
+// spawnWith 拉起进程、绑 Job，逐行读 stderr 直到 ready 认出「可用」并给出链接。
+// exitMsg 是进程提前退出时的说明，timeoutKind 是超时时的错误种类。
+func spawnWith(cmd *exec.Cmd, ready func(line string) (string, bool), exitMsg string, timeoutKind ErrorKind) (*Spawned, error) {
 	// stdout 交给 exec 内部丢弃，防止管道写满导致子进程阻塞。
 	cmd.Stdout = io.Discard
 	// stderr 用自己的管道：exec 的 StderrPipe 会在 Wait 时被关闭，
@@ -288,7 +327,7 @@ func spawnCmd(cmd *exec.Cmd) (*Spawned, error) {
 		for sc.Scan() {
 			line := sc.Text()
 			if !urlSent {
-				if m := urlRe.FindString(line); m != "" {
+				if m, ok := ready(line); ok {
 					urlCh <- m
 					urlSent = true
 					continue
@@ -314,7 +353,7 @@ func spawnCmd(cmd *exec.Cmd) (*Spawned, error) {
 		if !ok {
 			cmd.Process.Kill()
 			cmd.Wait()
-			return nil, &Error{Kind: ErrSpawnFailed, Detail: "cloudflared 未输出公网链接即退出"}
+			return nil, &Error{Kind: ErrSpawnFailed, Detail: exitMsg}
 		}
 		sp := &Spawned{Cmd: cmd, PublicURL: u}
 		// 端口在链接之后才打印，这里短暂再等一下。
@@ -328,6 +367,6 @@ func spawnCmd(cmd *exec.Cmd) (*Spawned, error) {
 	case <-timer.C:
 		cmd.Process.Kill()
 		cmd.Wait()
-		return nil, &Error{Kind: ErrURLTimeout, Secs: URLTimeoutSecs}
+		return nil, &Error{Kind: timeoutKind, Secs: URLTimeoutSecs}
 	}
 }

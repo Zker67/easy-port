@@ -8,10 +8,15 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 
+	"github.com/Zker67/easy-port/internal/cloudflare"
+	"github.com/Zker67/easy-port/internal/secret"
 	"github.com/Zker67/easy-port/internal/store"
 	"github.com/Zker67/easy-port/internal/tunnel"
 	"github.com/Zker67/easy-port/internal/web"
@@ -88,7 +93,18 @@ func (t *Tunnels) SetArchived(id string, archived bool) error {
 func (t *Tunnels) ArchiveInactive() int { return t.a.registry.ArchiveInactive() }
 
 // PurgeArchived 彻底删除所有已归档记录，返回删除条数。
-func (t *Tunnels) PurgeArchived() int { return t.a.registry.PurgeArchived() }
+// 绑定了自有域名的会先删云端资源，删不掉的留在历史里并返回错误。
+func (t *Tunnels) PurgeArchived() (int, error) { return t.a.registry.PurgeArchived() }
+
+// BindDomain 给映射绑定自有域名 sub.<域名>；运行中的会切换到新域名重连。
+func (t *Tunnels) BindDomain(id, zoneID, sub string) (tunnel.Tunnel, error) {
+	return t.a.registry.BindDomain(id, zoneID, sub)
+}
+
+// UnbindDomain 解绑自有域名并删掉 Cloudflare 上对应的隧道与 DNS 记录；运行中的改回随机链接。
+func (t *Tunnels) UnbindDomain(id string) (tunnel.Tunnel, error) {
+	return t.a.registry.UnbindDomain(id)
+}
 
 // Counts 返回活跃数与历史累计数。**不含 Web 控制台**。
 func (t *Tunnels) Counts() tunnel.Counts { return t.a.registry.Counts() }
@@ -125,6 +141,68 @@ func (w *WebConsole) Restore() bool { return w.a.console.Restore() }
 
 // Stop 停服 + 杀隧道 + 作废会话。
 func (w *WebConsole) Stop() { w.a.console.Stop() }
+
+// Cloudflare 是自有域名功能的账号配置。与 WebConsole 一样**只在桌面端可用**。
+type Cloudflare struct{ a *app }
+
+// CloudflareStatus 是账号配置的状态。Token 本身永不回传。
+type CloudflareStatus struct {
+	Configured bool `json:"configured"`
+	// Bound 是绑定了自有域名的映射数；大于 0 时不允许移除 Token。
+	Bound int `json:"bound"`
+	// Permissions 是 Token 需要的权限，界面说明直接引用，避免两处文案漂移。
+	Permissions string `json:"permissions"`
+}
+
+// Status 返回是否已配置 Token 等信息。
+func (c *Cloudflare) Status() CloudflareStatus {
+	return CloudflareStatus{
+		Configured:  c.a.domains.Configured(),
+		Bound:       c.a.registry.BoundCount(),
+		Permissions: cloudflare.PermissionsHint,
+	}
+}
+
+// SetToken 校验并保存 API Token（DPAPI 加密落盘），返回账号下的域名。
+//
+// 已有绑定时，新 Token 必须仍能看到那些域名——否则那些云端资源就再也删不掉了。
+func (c *Cloudflare) SetToken(token string) ([]tunnel.Zone, error) {
+	token = strings.TrimSpace(token)
+	zones, err := c.a.domains.Verify(token)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range c.a.registry.BoundZoneIDs() {
+		if !slices.ContainsFunc(zones, func(z tunnel.Zone) bool { return z.ID == id }) {
+			return nil, errors.New("新 Token 看不到已绑定映射所在的域名。请换一个包含这些域名的 Token，或先解绑")
+		}
+	}
+	enc, err := secret.Protect(token)
+	if err != nil {
+		return nil, fmt.Errorf("无法安全保存 Token：%v", err)
+	}
+	c.a.registry.SetCloudflareSnapshot(store.Cloudflare{TokenEnc: &enc})
+	c.a.domains.Use(token)
+	return zones, nil
+}
+
+// ClearToken 移除 Token。仍有绑定时拒绝：没了凭据，云端那些隧道和 DNS 记录就删不掉了。
+func (c *Cloudflare) ClearToken() error {
+	if n := c.a.registry.BoundCount(); n > 0 {
+		return fmt.Errorf("还有 %d 条映射绑定了自有域名，先解绑再移除 Token", n)
+	}
+	c.a.registry.SetCloudflareSnapshot(store.Cloudflare{})
+	c.a.domains.Clear()
+	return nil
+}
+
+// Zones 列出账号下的域名。
+func (c *Cloudflare) Zones() ([]tunnel.Zone, error) { return c.a.domains.Zones() }
+
+// Records 列出域名下占用主机名的 A / AAAA / CNAME 记录（含 Easy Port 建的，由前端区分）。只读。
+func (c *Cloudflare) Records(zoneID string) ([]cloudflare.Record, error) {
+	return c.a.domains.Records(zoneID)
+}
 
 // System 是原本由 Tauri 插件提供的系统能力。
 type System struct{ a *app }

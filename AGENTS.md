@@ -6,7 +6,8 @@
 
 Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口映射到一条公网 HTTPS 链接供其他机器访问，支持随时断开并显示活跃映射数量。
 
-穿透能力**不自研**，通过管理外部 `cloudflared` 子进程实现（Quick Tunnel 模式，免服务器免注册）。项目的核心复杂度在于**子进程生命周期管理**：spawn、stdout 解析取链接、健康检查、kill、应用退出时的兜底清理。
+穿透能力**不自研**，通过管理外部 `cloudflared` 子进程实现（默认 Quick Tunnel 模式，免服务器免注册；
+可选绑定用户自己在 Cloudflare 的域名，走远程管理的 Named Tunnel，见不变量 13）。项目的核心复杂度在于**子进程生命周期管理**：spawn、stdout 解析取链接、健康检查、kill、应用退出时的兜底清理。
 
 ## 项目不变量
 
@@ -53,6 +54,13 @@ Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口�
     私钥在 `%AppData%\mygo\update-keys\easy-port\mygo-update.key`，打包时经 `MYGO_UPDATER_PRIVATE_KEY` 传入；换公钥会让已安装的程序再也收不到更新。
     发布只走 `scripts/release.sh`（只传四个文件），流程见 `docs/operations.md`「发布新版本」。
     更新重启会断开所有映射、重建的链接会变，更新提示里必须写明。
+13. **自有域名不得留下孤儿云端资源，也不得覆盖用户已有的 DNS 记录**（2026-12-07 经用户选定 API Token 方案）：
+    Cloudflare API 只在 `internal/cloudflare` 里调，注册表经 `tunnel.Domains` 接口使用（不变量 1）。
+    绑定前主机名上有任何记录就拒绝；绑定任一步失败回滚已建隧道；解绑只删「ID 对得上且仍指向本隧道」的 CNAME；
+    删除映射、清空历史必须先删云端资源，删不掉就保留本地记录供重试；仍有绑定时不允许移除 Token。
+    API Token 只以 DPAPI 密文落盘（`internal/secret`），界面不回显；隧道运行 Token 不落盘、经环境变量 `TUNNEL_TOKEN` 传给 cloudflared，不出现在命令行。
+    子域名只允许一段：Cloudflare 免费证书不覆盖多级子域名。
+    Web 控制台不能绑定、解绑或改 Token。完整设计见 `plans/2026-12-07-custom-domain/00-overview.md`。
 
 ## 技术栈
 

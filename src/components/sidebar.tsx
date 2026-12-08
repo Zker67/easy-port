@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   History,
+  Link2,
   MonitorSmartphone,
   Plug,
   Settings,
@@ -16,7 +17,7 @@ import {
 } from "@/lib/ui-store";
 import { cn } from "@/lib/utils";
 
-export type Page = "mappings" | "history" | "web" | "engine" | "settings";
+export type Page = "mappings" | "history" | "domains" | "web" | "engine" | "settings";
 
 const ITEMS: {
   id: Page;
@@ -37,6 +38,12 @@ const ITEMS: {
     label: "历史",
     icon: History,
     hint: "全部记录（含已归档），可恢复到映射页或彻底删除",
+  },
+  {
+    id: "domains",
+    label: "域名",
+    icon: Link2,
+    hint: "自有域名：Cloudflare Token、域名列表与绑定",
   },
   {
     id: "web",

@@ -58,10 +58,11 @@ src/                            # React 前端
 ├── index.css                   # Tailwind 4 主题（蓝色主色 + 隧道状态色）
 ├── components/
 │   ├── titlebar.tsx            # 标题栏内容区（拖拽区 + 收起侧栏 + 外观切换 + 给系统窗口按钮让位，不变量 8）
-│   ├── sidebar.tsx             # 侧栏导航：映射 / 历史 / Web / 引擎，左下角设置；可收起为图标态、可拖拽
+│   ├── sidebar.tsx             # 侧栏导航：映射 / 历史 / 域名 / Web / 引擎，左下角设置；可收起为图标态、可拖拽
 │   ├── pages/
 │   │   ├── mappings-page.tsx   # 工作台：收藏 / 已开启 / 已关闭分区 + 筛选搜索 + 创建表单
 │   │   ├── history-page.tsx    # 档案：全部记录（含运行中），可恢复 / 删除
+│   │   ├── domains-page.tsx    # 自有域名：Cloudflare Token + 每个域名的 Easy Port 绑定（可绑 / 解绑）与已有记录（只读）
 │   │   ├── web-page.tsx        # Web 远程控制台：风险提示 + token + 端口配置 + 开关
 │   │   ├── engine-page.tsx     # 穿透引擎：来源判定、内嵌体积、工作模式与安装引导
 │   │   └── settings-page.tsx   # 常规（开机自启）+ 更新（检查 / 去更新 / 自动检查方式）
@@ -70,6 +71,7 @@ src/                            # React 前端
 │   ├── port-badge.tsx          # 端口号专用渲染（纯数字，无 localhost: 与 : 前缀）
 │   ├── label-editor.tsx        # 就地编辑备注（每端口一条自由文本）
 │   ├── tag-editor.tsx          # 标签增删（人工分类，跨端口复用，用于筛选）
+│   ├── domain-editor.tsx       # 卡片上的绑定自有域名入口 + 共用的解绑按钮
 │   ├── tunnel-card.tsx         # 单条展示：四行信息（端口/URL/备注/标签）+ 操作区
 │   ├── update-toast.tsx        # 右下角新版本提示：去更新 / 进度 / 重启 / 失败重试
 │   └── ui/                     # shadcn 组件源码 + 自建 number-field / tooltip（替代原生控件与 title）
@@ -107,12 +109,15 @@ binaries/                       # cloudflared 二进制，不入库，由 fetch 
 
 internal/
 ├── store/                      # state.json 原子读写（不变量 3、6）
+├── secret/                     # DPAPI 加解密，保存 Cloudflare API Token（非 Windows 明确报不支持）
+├── cloudflare/                 # 自有域名：Cloudflare API 客户端 + Service（实现 tunnel.Domains）
 ├── tunnel/                     # 隧道领域逻辑
 │   ├── provider.go             # 引擎无关类型、Provider 接口与错误（不变量 1）
 │   ├── cloudflared.go          # 内嵌释放 / spawn / 抓 stderr 取链接与指标端口
 │   ├── job_windows.go          # Windows Job Object：强杀应用时由内核连带清理子进程
 │   ├── metrics.go              # 读 cloudflared 指标端口，得到访问计数
 │   ├── site.go                 # 本机站点探测：标题与 favicon（不变量 9、10）
+│   ├── domain.go               # 自有域名接口 Domains 与绑定 / 解绑 / 云端清理（不变量 13）
 │   └── registry.go             # 注册表、计数、进程监视、定时关闭与落盘
 └── web/                        # Web 远程控制台（不变量 11）
     ├── auth.go                 # token 生成 / Argon2id 哈希 / 会话 / 两级限速
@@ -138,6 +143,9 @@ scripts/
 - **持久化只存意图**：`internal/store` 只落盘端口、备注、自动重连开关与累计计数；
   `publicUrl` / `status` / `id` 一律不落盘。Quick Tunnel 链接随进程退出即失效，
   缓存下来只是死链，同时不变量 6 要求链接不留存。**「自动重连」重建隧道并拿新链接，不是恢复旧链接。**
+  例外是绑定的自有域名（`domain`）：用户选定、跨重启有效，落盘，重连后不变。
+- **自有域名不留孤儿资源**：绑定失败回滚已建隧道；解绑、删除映射、清空历史都先删云端隧道与 DNS 记录，
+  删不掉就保留本地记录供重试；仍有绑定时不允许移除 Token。
 - **映射页与历史页的分工**：映射页是工作台，展示所有 `archived == false` 的条目——
   **包括已断开的**，因为用户断开后往往要立刻重连，让它消失会导致「刚断开就找不到」。
   只有主动「归档」才移出映射页。历史页是档案，展示**全部**记录（含运行中）。

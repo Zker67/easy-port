@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/Zker67/easy-port/internal/cloudflare"
+	"github.com/Zker67/easy-port/internal/secret"
 	"github.com/Zker67/easy-port/internal/store"
 	"github.com/Zker67/easy-port/internal/tunnel"
 	"github.com/Zker67/easy-port/internal/web"
@@ -19,7 +21,7 @@ const titleBarHeight = 40
 
 func main() {
 	a := &app{}
-	mygo.Bind(&Tunnels{a: a}, &System{a: a}, &Updates{a: a})
+	mygo.Bind(&Tunnels{a: a}, &System{a: a}, &Updates{a: a}, &Cloudflare{a: a})
 	mygo.BindAs("WebConsole", &WebConsole{a: a})
 
 	// 不变量 5：应用退出前必须回收所有 cloudflared 子进程。
@@ -54,6 +56,7 @@ func main() {
 type app struct {
 	registry       *tunnel.Registry
 	console        *web.Service
+	domains        *cloudflare.Service // 自有域名（Cloudflare API）
 	startupWarning string
 	upd            updates // 检查更新与自动更新（updates.go）
 }
@@ -77,6 +80,25 @@ func (a *app) start() {
 	provider := tunnel.Cloudflared{}
 	a.registry, a.startupWarning = tunnel.NewRegistry(st, provider)
 	a.console = web.NewService(a.registry, provider, webAssets())
+
+	a.domains = cloudflare.NewService("")
+	a.registry.SetDomains(a.domains)
+	if enc := a.registry.CloudflareSnapshot().TokenEnc; enc != nil {
+		if token, err := secret.Unprotect(*enc); err == nil {
+			a.domains.Use(token)
+		} else {
+			// 换了电脑或 Windows 用户时 DPAPI 解不开；不阻断启动，提示重新填写
+			a.addWarning("Cloudflare API Token 无法解密（可能换了电脑或 Windows 用户），绑定了自有域名的映射暂时连不上，请到「设置」重新填写")
+		}
+	}
+}
+
+// addWarning 追加一条启动告警，与读配置的告警合并成一条提示。
+func (a *app) addWarning(msg string) {
+	if a.startupWarning != "" {
+		a.startupWarning += "；"
+	}
+	a.startupWarning += msg
 }
 
 // resolveEngine 解析可用的 cloudflared 路径。

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { EngineGuard } from "@/components/engine-guard";
+import { DomainsPage } from "@/components/pages/domains-page";
 import { HistoryPage } from "@/components/pages/history-page";
 import { MappingsPage } from "@/components/pages/mappings-page";
 import { EnginePage } from "@/components/pages/engine-page";
@@ -52,6 +53,11 @@ export default function App() {
 
     if (page === "settings") {
       return <SettingsPage />;
+    }
+
+    // 填 Token、看域名记录都不需要引擎，同样不挡在引擎守卫后面
+    if (page === "domains") {
+      return <DomainsPage tunnels={items} />;
     }
 
     if (engine.isPending) {

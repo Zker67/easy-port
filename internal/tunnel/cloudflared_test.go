@@ -121,3 +121,29 @@ func Test超时文案中的秒数与实际超时一致(t *testing.T) {
 		t.Fatalf("超时提示应包含实际秒数，实际为：%s", msg)
 	}
 }
+
+// Named Tunnel 不打印链接：以 "Registered tunnel connection" 为就绪信号，链接由主机名拼出；
+// 运行 Token 经环境变量传入，没有它假引擎会直接退出。
+func TestSpawnNamed以连接注册为就绪且Token走环境变量(t *testing.T) {
+	sp, err := fakeProvider{}.SpawnNamed("run-token", "demo.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { sp.Cmd.Process.Kill(); sp.Cmd.Wait() }()
+	if sp.PublicURL != "https://demo.example.com" {
+		t.Fatalf("链接应由主机名拼出，得到 %q", sp.PublicURL)
+	}
+	if sp.MetricsPort != 55217 {
+		t.Fatalf("应顺带解析出指标端口，得到 %d", sp.MetricsPort)
+	}
+	for _, a := range sp.Cmd.Args {
+		if strings.Contains(a, "run-token") {
+			t.Fatal("Token 不得出现在命令行参数里")
+		}
+	}
+
+	if _, err := (fakeProvider{}).SpawnNamed("", "demo.example.com"); KindOf(err) != ErrSpawnFailed ||
+		!strings.Contains(err.Error(), "未能连上隧道") {
+		t.Fatalf("没有 Token 时应报连不上：%v", err)
+	}
+}

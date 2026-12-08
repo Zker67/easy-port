@@ -27,6 +27,8 @@ export interface Tunnel {
   /** 备注：每个端口一条的自由文本，说明这个端口是干什么的 */
   label: string | null;
   publicUrl: string | null;
+  /** 绑定的自有域名（如 demo.example.com）；null 为随机链接。断开时也在，重连后链接不变 */
+  hostname: string | null;
   status: TunnelStatus;
   createdAt: string;
   /** 定时关闭的到期时刻（RFC 3339）；未设定为 null。纯运行态，不跨重启 */

@@ -336,7 +336,7 @@ func Test归档保留运行中的映射且不删除记录(t *testing.T) {
 			t.Fatal("已断开的映射应被归档")
 		}
 	}
-	if n := r.PurgeArchived(); n != 1 || len(r.List()) != 1 {
+	if n, err := r.PurgeArchived(); err != nil || n != 1 || len(r.List()) != 1 {
 		t.Fatal("清空历史只删已归档的")
 	}
 	r.ShutdownAll()

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { DomainEditor } from "@/components/domain-editor";
 import { LabelEditor } from "@/components/label-editor";
 import { PortBadge } from "@/components/port-badge";
 import { TagEditor } from "@/components/tag-editor";
@@ -98,6 +99,8 @@ export function TunnelCard({
   const active = isActive(tunnel.status);
   const urlRef = useRef<HTMLParagraphElement>(null);
   const countdown = useCountdown(active ? tunnel.expiresAt : null);
+  // 自有域名重连后链接不变；随机链接断开即作废。多处提示文案据此区分
+  const fixedUrl = tunnel.hostname !== null;
 
   // 断开会让别人正在访问的链接立即失效，且新链接无法恢复为旧的，
   // 因此需要二次确认；用原地改变按钮的轻量方式，不引入 Dialog 依赖。
@@ -279,9 +282,16 @@ export function TunnelCard({
             </p>
           ) : (
             <p className="truncate font-mono text-xs text-muted-foreground/60">
-              {active ? "正在获取链接…" : "未运行，无公网链接"}
+              {active
+                ? "正在获取链接…"
+                : fixedUrl
+                  ? `https://${tunnel.hostname} · 未运行`
+                  : "未运行，无公网链接"}
             </p>
           )}
+
+          {/* 自有域名：绑定入口或解绑入口。历史页只读，域名已体现在上一行 */}
+          {!isHistory && <DomainEditor tunnel={tunnel} />}
 
           {/* 第三行：备注。紧贴 URL 之下，是对「这条链接是什么」的说明 */}
           {isHistory ? (
@@ -329,7 +339,9 @@ export function TunnelCard({
               label={
                 confirmingStop
                   ? "再次点击确认断开"
-                  : "断开映射。链接会立即失效，且无法恢复为同一条"
+                  : fixedUrl
+                    ? "断开映射。链接会立即失效，重连后仍是这个域名"
+                    : "断开映射。链接会立即失效，且无法恢复为同一条"
               }
             >
               <Button
@@ -352,8 +364,12 @@ export function TunnelCard({
             <Hint
               label={
                 isHistory
-                  ? "重新建立该端口的映射，并回到映射页（会分配新链接）"
-                  : "重新建立映射（会分配新链接）"
+                  ? fixedUrl
+                    ? "重新建立该端口的映射，并回到映射页（链接不变）"
+                    : "重新建立该端口的映射，并回到映射页（会分配新链接）"
+                  : fixedUrl
+                    ? "重新建立映射（链接不变）"
+                    : "重新建立映射（会分配新链接）"
               }
             >
               <Button
@@ -459,7 +475,9 @@ export function TunnelCard({
             <Hint
               label={
                 autoStart
-                  ? "已开启：下次启动 Easy Port 时自动映射此端口。会分配一条新链接，旧链接无法恢复。点击关闭。"
+                  ? fixedUrl
+                    ? "已开启：下次启动 Easy Port 时自动映射此端口，仍用绑定的域名。点击关闭。"
+                    : "已开启：下次启动 Easy Port 时自动映射此端口。会分配一条新链接，旧链接无法恢复。点击关闭。"
                   : "已关闭：下次启动 Easy Port 时不会自动映射此端口。点击开启。"
               }
             >
@@ -510,7 +528,13 @@ export function TunnelCard({
 
           {/* 收尾的破坏性 / 收纳操作，与上面的常用操作拉开距离 */}
           {isHistory && (
-            <Hint label="彻底删除该记录，不可撤销">
+            <Hint
+              label={
+                fixedUrl
+                  ? "彻底删除该记录，并删掉 Cloudflare 上的隧道与 DNS 记录，不可撤销"
+                  : "彻底删除该记录，不可撤销"
+              }
+            >
               <Button
                 variant="ghost"
                 size="icon-sm"

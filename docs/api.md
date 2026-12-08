@@ -20,7 +20,7 @@ Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册
 | `create` | `port`, `label \| null`, `expireMinutes \| null` | `Tunnel` | 建立映射；同端口已有历史记录时复用该条目。给定 `expireMinutes` 时同时设定定时关闭 |
 | `setExpiry` | `id`, `minutes \| null` | `string \| null` | 设定/取消定时关闭，返回到期时刻；`null`/`0` 表示取消。仅对活跃映射有效 |
 | `stop` | `id` | - | 断开并回收子进程，条目转为 `stopped` |
-| `remove` | `id` | - | 移除记录（同时回收进程） |
+| `remove` | `id` | - | 移除记录（同时回收进程）。绑定了自有域名的先删 Cloudflare 上的隧道与 DNS 记录，删不掉就保留记录（已断开）并报错 |
 | `setAutoStart` | `id`, `enabled` | - | 设置该条是否在下次启动时自动重建 |
 | `restore` | - | `RestoreOutcome[]` | 重建所有标记自动重连的条目 |
 | `list` | - | `Tunnel[]` | 全部条目，按创建时间倒序 |
@@ -31,7 +31,9 @@ Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册
 | `setFavorite` | `id`, `favorite` | - | 收藏/取消收藏；收藏的条目在映射页单独成区，且不参与「归档已关闭」 |
 | `setArchived` | `id`, `archived` | - | 归档/取消归档单条；活跃映射不允许归档 |
 | `archiveInactive` | - | `number` | 归档所有已断开/失败且未收藏的条目，返回归档条数 |
-| `purgeArchived` | - | `number` | 彻底删除所有已归档记录，返回删除条数 |
+| `purgeArchived` | - | `number` | 彻底删除所有已归档记录，返回删除条数。绑定了自有域名的先删云端资源，删不掉的留在历史里并报错 |
+| `bindDomain` | `id`, `zoneId`, `sub` | `Tunnel` | 绑定自有域名 `sub.<域名>`：建远程管理隧道 → 写转发规则 → 建代理 CNAME，失败回滚。`sub` 只能一段；主机名已有任何 DNS 记录时拒绝。运行中的会断开后用新域名重连 |
+| `unbindDomain` | `id` | `Tunnel` | 先停进程，再删 DNS 记录（仅当仍指向本隧道）与隧道；运行中的改回随机链接。删不掉时保留绑定，可重试 |
 | `metrics` | - | `Record<string, TunnelMetrics>` | 各活跃映射的访问统计，键为隧道 id。抓不到的条目缺席而非报错 |
 | `counts` | - | `TunnelCounts` | 活跃数与历史累计数。**不含 Web 控制台**——那个数字的语义是「我暴露了几个自己的服务」 |
 
@@ -50,6 +52,19 @@ Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册
 
 **Web 端调不到这些方法**：它走的是内嵌服务的 HTTP 接口，只能开关已有映射。
 控制台不能改自己的配置——否则攻破一次即可把 token 改成攻击者的，永久驻留。
+
+### `Cloudflare`（自有域名的账号配置，仅桌面端可调用）
+
+| 方法 | 参数 | 返回 | 职责 |
+|---|---|---|---|
+| `status` | - | `CloudflareStatus` | `{ configured, bound, permissions }`；**Token 永不回传** |
+| `setToken` | `token` | `Zone[]` | 只读校验（能列域名 + 对所在账号有隧道权限），通过后 DPAPI 加密落盘。已有绑定时新 Token 必须仍能看到那些域名 |
+| `clearToken` | - | - | 移除 Token；仍有绑定时拒绝 |
+| `zones` | - | `Zone[]` | 账号下的域名，按名称排序；`active` 为 false 的不能绑定 |
+| `records` | `zoneId` | `CloudflareRecord[]` | 域名下占用主机名的 A / AAAA / CNAME 记录（`tunnel` 标出指向 Cloudflare Tunnel 的 CNAME），按名称排序。只读；「域名」页据 `Tunnel.hostname` 区分哪些是 Easy Port 建的 |
+
+Token 需要的权限：Account · Cloudflare Tunnel · Edit；Zone · DNS · Edit；Zone · Zone · Read。
+Web 控制台调不到这些方法，也不能绑定 / 解绑（不变量 11）。
 
 ### `System`（原由 Tauri 插件提供的系统能力）
 
@@ -100,6 +115,7 @@ interface Tunnel {
   port: number;
   label: string | null;    // 备注，随时可通过 set_label 修改；空串会收敛为 null
   publicUrl: string | null; // 仅 running 时为非空
+  hostname: string | null;  // 绑定的自有域名；null 为随机链接。断开时也在，重连后链接不变
   status: TunnelStatus;
   createdAt: string;        // RFC 3339；恢复出的条目为 restored-NNNN
   expiresAt: string | null; // 定时关闭到期时刻；纯运行态，不落盘
@@ -257,7 +273,11 @@ Go 侧结构体用 camelCase 的 `json` 标签；状态是 `{ kind, message? }`�
       "archived": false,
       "favorite": false,
       "site": { "title": "我的开发服务器", "icon": "data:image/png;base64,…" },
-      "tags": ["前端", "常用"]
+      "tags": ["前端", "常用"],
+      "domain": {          // 绑定的自有域名，没绑定时整段省略
+        "hostname": "demo.example.com",
+        "zoneId": "…", "accountId": "…", "tunnelId": "…", "dnsRecordId": "…"
+      }
     }
   ],
   "web": {                 // Web 控制台配置；缺这一段也能读（按零值处理）
@@ -270,6 +290,9 @@ Go 侧结构体用 camelCase 的 `json` 标签；状态是 `{ kind, message? }`�
     "theme": "dark",                // 外观：system / light / dark，缺省 system
     "updateCheck": "launch",        // 自动检查更新：off / launch / interval，缺省 launch
     "updateInterval": 24            // 定时检查的间隔小时：1 / 6 / 24，缺省 24
+  },
+  "cloudflare": {          // 自有域名的账号配置；缺这一段也能读
+    "tokenEnc": "AQAAANCMnd8B…"     // DPAPI（当前 Windows 用户）加密的 API Token，绝不存明文
   }
 }
 ```
@@ -291,6 +314,9 @@ Go 侧结构体用 camelCase 的 `json` 标签；状态是 `{ kind, message? }`�
 2. 不变量 6 要求链接不留存于任何文件。
 
 因此**「自动重连」重建的是隧道，不是旧链接**——每次都会分配新链接。
+
+**自有域名是例外**：`domain.hostname` 是用户选定、跨重启有效的地址，属于用户意图，落盘（2026-12-07 用户确认）；
+重连后链接不变。隧道的运行 Token 不落盘，每次建立时用 API 现取。
 
 ## Web 控制台 HTTP 接口
 

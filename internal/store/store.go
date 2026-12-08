@@ -9,6 +9,9 @@
 //
 // 唯一的例外是 Site（站点标题与图标）：它落盘只为让列表启动即有名字可认，
 // 且每次启动都会重新探测校验、不一致就覆盖，因此不属于「缓存失效数据」。
+//
+// 自有域名（Tunnel.Domain）也不属于「缓存的链接」：它是用户选定、重启后仍然有效的地址，
+// 本身就是用户意图，因此落盘。
 package store
 
 import (
@@ -67,6 +70,29 @@ type Tunnel struct {
 	Site *SiteInfo `json:"site"`
 	// Tags 是人工分类标签。与 Label（备注）不同，可有多个且跨端口复用。
 	Tags []string `json:"tags"`
+	// Domain 是绑定的自有域名，nil 表示用随机链接（Quick Tunnel）。
+	//
+	// 与随机链接不同，它是用户选定的、重启后不变的地址，因此**要落盘**（2026-12-07 用户确认）；
+	// 云端资源 ID 也一并存下，解绑和删除时才能精确删掉 Easy Port 自己建的那几样。
+	Domain *Domain `json:"domain,omitempty"`
+}
+
+// Domain 是一条映射绑定的自有域名及其在 Cloudflare 上对应的资源。
+//
+// 刻意不存隧道的运行 Token：每次建立时用 API 现取，落盘的敏感信息越少越好。
+type Domain struct {
+	// Hostname 是完整主机名，如 demo.example.com。
+	Hostname    string `json:"hostname"`
+	ZoneID      string `json:"zoneId"`
+	AccountID   string `json:"accountId"`
+	TunnelID    string `json:"tunnelId"`
+	DNSRecordID string `json:"dnsRecordId"`
+}
+
+// Cloudflare 是自有域名功能的账号配置。
+type Cloudflare struct {
+	// TokenEnc 是用 DPAPI 加密后的 API Token（见 internal/secret），**从不存明文**。
+	TokenEnc *string `json:"tokenEnc,omitempty"`
 }
 
 // WebConsole 是 Web 控制台的可持久化部分。
@@ -91,6 +117,8 @@ type State struct {
 	Web WebConsole `json:"web"`
 	// Prefs 是应用级偏好；旧文件缺这一段也能读。
 	Prefs Prefs `json:"prefs"`
+	// Cloudflare 是自有域名功能的账号配置；旧文件缺这一段也能读。
+	Cloudflare Cloudflare `json:"cloudflare"`
 }
 
 // Prefs 是应用级偏好。取值由读取方校验，认不出的按默认处理，

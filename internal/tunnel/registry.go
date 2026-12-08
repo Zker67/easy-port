@@ -79,6 +79,11 @@ type entry struct {
 	// 计时器触发时核对代数，旧计时器到点不会误杀重建后的同 id 隧道。
 	expiry    *time.Timer
 	expiryGen uint64
+	// domain 是绑定的自有域名，nil 为随机链接。tunnel.Hostname 是它的对外投影。
+	domain *store.Domain
+	// busy：正在绑定 / 解绑 / 删除云端资源。期间不允许再建立、删除或改绑，
+	// 否则网络调用回来时条目可能已面目全非。
+	busy bool
 }
 
 // cancelExpiry 作废定时器。stop、remove、崩溃、复用条目四条路径都必须调用。
@@ -101,6 +106,10 @@ type Registry struct {
 	web store.WebConsole
 	// prefs 是应用级偏好，与 web 同理：只为重写 state.json 时原样带上。
 	prefs store.Prefs
+	// cloudflare 是自有域名的账号配置（加密的 Token），与 web 同理。
+	cloudflare store.Cloudflare
+	// domains 是自有域名能力，nil 表示未接入（见 domain.go）。
+	domains Domains
 
 	// saveMu 串行化落盘，保证后取的快照后写，不会被旧快照覆盖。
 	saveMu sync.Mutex
@@ -122,6 +131,7 @@ func NewRegistry(s *store.Store, p Provider) (*Registry, string) {
 		totalCreated: st.TotalCreated,
 		web:          st.Web,
 		prefs:        st.Prefs,
+		cloudflare:   st.Cloudflare,
 		store:        s,
 		provider:     p,
 		isListening:  isPortListening,
@@ -143,8 +153,11 @@ func NewRegistry(s *store.Store, p Provider) (*Registry, string) {
 				// 沿用上次探测结果，让列表启动即有名字可认；重新建立时再探测，不一致才覆盖。
 				Site: pt.Site,
 				Tags: slices.Clone(pt.Tags),
+				// 自有域名重启后不变，断开态也显示出来
+				Hostname: hostOf(pt.Domain),
 			},
 			autoStart: pt.AutoStart,
+			domain:    pt.Domain,
 		}
 	}
 	return r, warning
@@ -188,8 +201,9 @@ func (r *Registry) snapshotLocked() store.State {
 		Tunnels:      make([]store.Tunnel, 0, len(items)),
 		// 注册表不拥有这一段，但 Save 会重写整个文件——
 		// 必须原样带上，否则每次隧道变动都会把 Web 控制台的配置抹掉。
-		Web:   r.web,
-		Prefs: r.prefs,
+		Web:        r.web,
+		Prefs:      r.prefs,
+		Cloudflare: r.cloudflare,
 	}
 	for _, e := range items {
 		st.Tunnels = append(st.Tunnels, store.Tunnel{
@@ -200,6 +214,7 @@ func (r *Registry) snapshotLocked() store.State {
 			Favorite:  e.tunnel.Favorite,
 			Site:      e.tunnel.Site,
 			Tags:      slices.Clone(e.tunnel.Tags),
+			Domain:    e.domain,
 		})
 	}
 	return st
@@ -301,7 +316,18 @@ func (r *Registry) Establish(port uint16, label *string, existingID string) (Tun
 	if !r.isListening(port) {
 		return Tunnel{}, &Error{Kind: ErrPortNotListening, Port: port}
 	}
-	sp, err := r.provider.Spawn(port)
+	// 复用的条目若绑定了自有域名，就用它重连（链接不变）
+	r.mu.Lock()
+	var domain *store.Domain
+	if e, ok := r.entries[existingID]; ok {
+		if e.busy {
+			r.mu.Unlock()
+			return Tunnel{}, newErr(ErrBusy)
+		}
+		domain = e.domain
+	}
+	r.mu.Unlock()
+	sp, err := r.spawn(port, domain)
 	if err != nil {
 		return Tunnel{}, err
 	}
@@ -359,6 +385,7 @@ func (r *Registry) Insert(t Tunnel, sp *Spawned, existingID string) Tunnel {
 		t.Tags = old.tunnel.Tags
 		// 先顶上旧的站点信息，避免重连瞬间标题闪没；随后的探测不一致时会覆盖它。
 		t.Site = old.tunnel.Site
+		t.Hostname = hostOf(old.domain)
 		// 复用条目时旧定时器必须作废，否则会在到点时误杀这条新隧道。
 		old.cancelExpiry()
 		old.tunnel = t
@@ -421,12 +448,34 @@ func (r *Registry) Stop(id string) error {
 }
 
 // Remove 移除一条记录（同时回收进程）。
+//
+// 绑定了自有域名的，先删掉云端的隧道与 DNS 记录；删不掉就保留记录（已断开）并报错，
+// 不留下 Easy Port 再也管不到的云端资源。
 func (r *Registry) Remove(id string) error {
 	r.mu.Lock()
 	e, ok := r.entries[id]
 	if !ok {
 		r.mu.Unlock()
 		return newErr(ErrTunnelNotFound)
+	}
+	if e.busy {
+		r.mu.Unlock()
+		return newErr(ErrBusy)
+	}
+	if e.domain != nil {
+		d := *e.domain
+		e.busy = true
+		stopLocked(e)
+		r.mu.Unlock()
+		err := r.releaseDomain(d)
+		r.mu.Lock()
+		e.busy = false
+		if err == nil {
+			delete(r.entries, id)
+		}
+		r.mu.Unlock()
+		r.persist()
+		return err
 	}
 	delete(r.entries, id)
 	if e.proc != nil {
@@ -491,7 +540,8 @@ func (r *Registry) autoStartTargets() []target {
 
 // Restore 启动时重建所有标记了自动重连的隧道。
 //
-// 注意：链接**不是**恢复的，而是重新分配的新链接（旧的随进程退出即失效）。
+// 注意：随机链接**不是**恢复的，而是重新分配的新链接（旧的随进程退出即失效）；
+// 绑定了自有域名的条目则连回同一个域名。
 // 由前端在确认引擎可用后触发一次，以便逐条回报失败原因。
 func (r *Registry) Restore() []RestoreOutcome {
 	// 顺带校验落盘的站点标题与图标是否仍然准确。
@@ -724,24 +774,59 @@ func (r *Registry) ArchiveInactive() int {
 }
 
 // PurgeArchived 彻底删除所有已归档的记录，返回删除条数。供「历史」页清空使用。
-func (r *Registry) PurgeArchived() int {
+//
+// 绑定了自有域名的记录要先删云端资源，删不掉的留在历史里并在 error 中说明，其余照删。
+func (r *Registry) PurgeArchived() (int, error) {
 	r.mu.Lock()
 	n := 0
+	bound := map[string]store.Domain{}
 	for id, e := range r.entries {
-		if e.tunnel.Archived {
-			if e.proc != nil {
-				e.proc.kill()
-			}
-			e.cancelExpiry()
-			delete(r.entries, id)
-			n++
+		if !e.tunnel.Archived || e.busy {
+			continue
 		}
+		if e.domain != nil {
+			e.busy = true
+			stopLocked(e)
+			bound[id] = *e.domain
+			continue
+		}
+		if e.proc != nil {
+			e.proc.kill()
+		}
+		e.cancelExpiry()
+		delete(r.entries, id)
+		n++
 	}
 	r.mu.Unlock()
-	if n > 0 {
+
+	// 云端删除逐条串行：条数很少，并发反而难以归因失败
+	failed := 0
+	var firstErr error
+	for id, d := range bound {
+		err := r.releaseDomain(d)
+		r.mu.Lock()
+		if e, ok := r.entries[id]; ok {
+			e.busy = false
+			if err == nil {
+				delete(r.entries, id)
+				n++
+			}
+		}
+		r.mu.Unlock()
+		if err != nil {
+			failed++
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	if n > 0 || len(bound) > 0 {
 		r.persist()
 	}
-	return n
+	if failed > 0 {
+		return n, fmt.Errorf("有 %d 条绑定了自有域名的记录没删掉，已留在历史里：%v", failed, firstErr)
+	}
+	return n, nil
 }
 
 // MarkFailed 把某条隧道标记为失败态（用于恢复失败等场景）。

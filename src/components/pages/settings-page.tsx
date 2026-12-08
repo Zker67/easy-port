@@ -88,7 +88,7 @@ export function SettingsPage() {
               <RowNote>
                 <span className="font-mono">state.json</span>
                 <span className="text-muted-foreground">
-                  app data 目录，公网链接不落盘
+                  app data 目录，随机链接不落盘
                 </span>
               </RowNote>
             </InfoRow>

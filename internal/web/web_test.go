@@ -26,6 +26,9 @@ type noEngine struct{}
 func (noEngine) Spawn(uint16) (*tunnel.Spawned, error) {
 	return nil, &tunnel.Error{Kind: tunnel.ErrEngineMissing}
 }
+func (noEngine) SpawnNamed(string, string) (*tunnel.Spawned, error) {
+	return nil, &tunnel.Error{Kind: tunnel.ErrEngineMissing}
+}
 func (noEngine) CheckEngine() tunnel.EngineStatus { return tunnel.EngineStatus{} }
 
 var testAssets = fstest.MapFS{
