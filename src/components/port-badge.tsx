@@ -16,7 +16,7 @@ export function PortBadge({
   className,
 }: {
   port: number;
-  /** 运行中的端口用主题色实心，突出「这扇门开着」 */
+  /** 运行中的端口用亮白字 + 一圈绿色细边，与状态灯同色，突出「这扇门开着」 */
   active?: boolean;
   className?: string;
 }) {
@@ -26,7 +26,7 @@ export function PortBadge({
         "inline-flex shrink-0 items-center rounded-md border px-2 py-0.5",
         "font-mono text-base leading-none font-semibold tabular-nums",
         active
-          ? "border-primary/30 bg-primary/10 text-primary"
+          ? "border-status-online/45 bg-foreground/5 text-foreground"
           : "border-border bg-muted/60 text-muted-foreground",
         className,
       )}

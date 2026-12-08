@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { DomainEditor } from "@/components/domain-editor";
+import { DomainBindForm, DomainEditor } from "@/components/domain-editor";
 import { LabelEditor } from "@/components/label-editor";
 import { PortBadge } from "@/components/port-badge";
 import { TagEditor } from "@/components/tag-editor";
@@ -51,10 +51,21 @@ import { cn } from "@/lib/utils";
 /** 二次确认的等待窗口：超时后按钮复原，避免一直停在确认态 */
 const CONFIRM_WINDOW_MS = 3000;
 
+/**
+ * 低频操作的显隐：平时透明，悬停卡片或键盘焦点落在卡片内时浮现。
+ * 用 opacity 而不是 display，占位不变，悬停时卡片不会跳动。
+ */
+const REVEAL =
+  "opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-within/card:opacity-100";
+
 function statusMeta(status: TunnelStatus) {
   switch (status.kind) {
     case "running":
-      return { text: "运行中", dot: "bg-status-online" };
+      // 呼吸光晕很慢很淡；系统开了「减少动态效果」时关掉
+      return {
+        text: "运行中",
+        dot: "bg-status-online animate-breathe motion-reduce:animate-none",
+      };
     case "starting":
       return { text: "启动中", dot: "bg-status-pending animate-pulse" };
     case "stopped":
@@ -105,6 +116,8 @@ export function TunnelCard({
   // 断开会让别人正在访问的链接立即失效，且新链接无法恢复为旧的，
   // 因此需要二次确认；用原地改变按钮的轻量方式，不引入 Dialog 依赖。
   const [confirmingStop, setConfirmingStop] = useState(false);
+  // 自有域名绑定表单是否展开（表单在链接行下方另起一行）
+  const [bindingDomain, setBindingDomain] = useState(false);
 
   useEffect(() => {
     if (!confirmingStop) return;
@@ -158,9 +171,26 @@ export function TunnelCard({
     stop.mutate({ id: tunnel.id, port: tunnel.port });
   }
 
+  // 已断开的卡片整体降权，让运行中的一眼跳出来；悬停或键盘聚焦时恢复。
+  // 只降「已断开」：出错的卡片带着错误信息，需要被看见。
+  const dimmed = tunnel.status.kind === "stopped";
+
   return (
-    <Card className="transition-colors focus-within:border-ring">
-      <CardContent className="flex items-center gap-4 py-4">
+    <Card
+      size="sm"
+      className={cn(
+        "transition-[opacity,background-color,border-color] focus-within:border-ring",
+        // 顶边一道极淡的内高光 + 悬停时底色微微提亮：让卡片像一块有厚度的面板，
+        // 而不是只靠一圈描边从背景里抠出来。浅色主题下高光与白底同色，自然不可见
+        "shadow-[inset_0_1px_0_0_color-mix(in_oklab,var(--foreground)_6%,transparent)]",
+        "hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_3%)]",
+        dimmed && "opacity-65 hover:opacity-100 focus-within:opacity-100",
+      )}
+    >
+      {/* 两行布局：第一行认出「这是谁」，第二行拿到「它的链接」。
+          低频操作（备注 / 标签 / 域名入口、收藏、归档等）平时隐形，悬停卡片才浮现；
+          已有内容的备注与标签照常显示——那是信息，不是操作。 */}
+      <CardContent className="flex items-center gap-4">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2">
             {/* 运行 / 断开只靠圆点表达，文字收进悬停提示；
@@ -194,16 +224,17 @@ export function TunnelCard({
                 </span>
               </Hint>
             ) : null}
-            {/* 暴露状态应在视线内，而不是只写在页脚 */}
+            {/* 暴露状态应在视线内，但每张运行中的卡片都挂一个带字的黄框太吵：
+                收成一个小地球图标，说明放进悬停提示 */}
             {active && (
-              <Hint label="该链接无需密码，任何人拿到即可访问。请勿映射数据库、管理后台等敏感服务">
-                <Badge
-                  variant="outline"
-                  className="gap-1 border-status-pending/50 text-status-pending"
+              <Hint label="公开链接：无需密码，任何人拿到即可访问。请勿映射数据库、管理后台等敏感服务">
+                <span
+                  role="img"
+                  aria-label="公开链接，任何人拿到即可访问"
+                  className="inline-flex shrink-0"
                 >
-                  <Globe className="size-3" />
-                  公开
-                </Badge>
+                  <Globe className="size-3.5 text-status-pending/80" />
+                </span>
               </Hint>
             )}
             {/* 定时关闭倒计时：让「还剩多久」一眼可见 */}
@@ -261,105 +292,285 @@ export function TunnelCard({
             )}
           </div>
 
-          {/* 第二行：公网链接。这是这张卡片的产出物，位置固定，
-              未运行时也占着这一行说明「还没有链接」，避免下方内容上下跳动。 */}
-          {tunnel.publicUrl ? (
-            <p
-              ref={urlRef}
-              onDoubleClick={selectUrlText}
-              className="truncate text-xs"
-            >
-              {/* 单击直接在浏览器打开；双击仍可选中文本手动复制 */}
-              <Hint label="点击在浏览器打开；双击可选中链接">
-                <button
-                  type="button"
-                  onClick={() => void openInBrowser()}
-                  className="selectable cursor-pointer truncate font-mono text-muted-foreground underline-offset-2 outline-none hover:text-primary hover:underline focus-visible:text-primary focus-visible:underline"
-                >
-                  {tunnel.publicUrl}
-                </button>
-              </Hint>
-            </p>
-          ) : (
-            <p className="truncate font-mono text-xs text-muted-foreground/60">
-              {active
-                ? "正在获取链接…"
-                : fixedUrl
-                  ? `https://${tunnel.hostname} · 未运行`
-                  : "未运行，无公网链接"}
-            </p>
-          )}
-
-          {/* 自有域名：绑定入口或解绑入口。历史页只读，域名已体现在上一行 */}
-          {!isHistory && <DomainEditor tunnel={tunnel} />}
-
-          {/* 第三行：备注。紧贴 URL 之下，是对「这条链接是什么」的说明 */}
-          {isHistory ? (
-            tunnel.label && (
-              <p className="truncate text-xs text-muted-foreground">
-                {tunnel.label}
-              </p>
-            )
-          ) : (
-            // 包一层 flex 让编辑器按内容宽度收缩，不横向撑满整行
-            <div className="flex">
-              <LabelEditor id={tunnel.id} label={tunnel.label} />
-            </div>
-          )}
-
-          {/* 第四行：标签。分类信息，排在最后。
-              历史页只读展示已有标签，不提供编辑——分类是工作台的事。 */}
-          {isHistory ? (
-            tunnel.tags.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                {tunnel.tags.map((tag) => (
-                  <span
-                    key={tag}
-                    className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] leading-none font-medium text-primary/90"
+          {/* 第二行：公网链接在前，是这张卡片的产出物，位置固定；
+              未运行时也占着这一行说明「还没有链接」，避免卡片高度跳动。
+              备注、标签、域名入口跟在链接后面，空的入口悬停才出现。 */}
+          <div className="flex min-w-0 items-center gap-3 text-xs">
+            {tunnel.publicUrl ? (
+              <p
+                ref={urlRef}
+                onDoubleClick={selectUrlText}
+                className="min-w-0 truncate"
+              >
+                {/* 单击直接在浏览器打开；双击仍可选中文本手动复制 */}
+                <Hint label="点击在浏览器打开；双击可选中链接">
+                  <button
+                    type="button"
+                    onClick={() => void openInBrowser()}
+                    className="selectable cursor-pointer truncate font-mono text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
                   >
-                    {tag}
+                    {tunnel.publicUrl}
+                  </button>
+                </Hint>
+              </p>
+            ) : (
+              <p className="min-w-0 truncate font-mono text-muted-foreground/60">
+                {active
+                  ? "正在获取链接…"
+                  : fixedUrl
+                    ? `https://${tunnel.hostname} · 未运行`
+                    : "未运行，无公网链接"}
+              </p>
+            )}
+
+            {/* 备注与标签：历史页只读展示已有内容，不提供编辑——分类是工作台的事 */}
+            {isHistory ? (
+              <>
+                {tunnel.label && (
+                  <span className="max-w-48 shrink-0 truncate text-muted-foreground">
+                    {tunnel.label}
                   </span>
-                ))}
-              </div>
-            )
-          ) : (
-            <TagEditor id={tunnel.id} tags={tunnel.tags} />
+                )}
+                {tunnel.tags.length > 0 && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    {tunnel.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-foreground/8 px-2 py-0.5 text-[11px] leading-none font-medium text-foreground/85"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <LabelEditor
+                  id={tunnel.id}
+                  label={tunnel.label}
+                  className={cn("max-w-48 shrink-0", !tunnel.label && REVEAL)}
+                />
+                <TagEditor
+                  id={tunnel.id}
+                  tags={tunnel.tags}
+                  className="shrink-0 flex-nowrap"
+                  addButtonClassName={REVEAL}
+                />
+                <DomainEditor
+                  tunnel={tunnel}
+                  onStartBind={() => setBindingDomain(true)}
+                  revealClassName={REVEAL}
+                />
+              </>
+            )}
+          </div>
+
+          {/* 绑定自有域名的表单另起一行就地展开，不挤占链接行 */}
+          {!isHistory && bindingDomain && !tunnel.hostname && (
+            <DomainBindForm
+              tunnel={tunnel}
+              onDone={() => setBindingDomain(false)}
+            />
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {/* 按钮顺序（运行中）：断开 → 定时 → 收藏 → 自动启动 → 复制 → 浏览器打开。
-              左半是「对这条映射做什么」，右半是「拿这条链接做什么」，
-              两组之间靠 publicUrl 分隔自然形成断点。 */}
+          {/* 按钮分两组：左边是悬停才浮现的低频操作，右边是常驻的主操作。
+              常驻组贴右，没悬停时可见按钮之间不会留出空洞。
+              低频组：删除 / 归档 → 断开 → 定时 → 收藏（→ 自动映射）；
+              常驻组：重连 / 恢复，或复制 → 浏览器打开。
+              下拉菜单展开时焦点进了浮层，用 aria-expanded 让整组保持可见。 */}
+          <div
+            className={cn(
+              "flex items-center gap-1",
+              REVEAL,
+              "has-[[aria-expanded=true]]:opacity-100",
+            )}
+          >
+            {/* 收尾的破坏性 / 收纳操作，排在离主操作最远的位置 */}
+            {isHistory && (
+              <Hint
+                label={
+                  fixedUrl
+                    ? "彻底删除该记录，并删掉 Cloudflare 上的隧道与 DNS 记录，不可撤销"
+                    : "彻底删除该记录，不可撤销"
+                }
+              >
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() =>
+                    remove.mutate({ id: tunnel.id, port: tunnel.port })
+                  }
+                  disabled={remove.isPending}
+                  aria-label="彻底删除该记录"
+                >
+                  <Trash2 />
+                </Button>
+              </Hint>
+            )}
 
-          {/* 1. 断开：运行中最主要的操作。二次确认避免误点，
-                 因为链接会立即失效且无法恢复为同一条。 */}
-          {!isHistory && active && (
+            {!isHistory && !active && (
+              <Hint label="归档：从映射列表移走，记录仍保留在历史中">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() =>
+                    setArchived.mutate({ id: tunnel.id, archived: true })
+                  }
+                  disabled={setArchived.isPending}
+                  aria-label="归档"
+                >
+                  <Archive />
+                </Button>
+              </Hint>
+            )}
+
+            {/* 断开：二次确认避免误点，因为链接会立即失效且无法恢复为同一条 */}
+            {!isHistory && active && (
+              <Hint
+                label={
+                  confirmingStop
+                    ? "再次点击确认断开"
+                    : fixedUrl
+                      ? "断开映射。链接会立即失效，重连后仍是这个域名"
+                      : "断开映射。链接会立即失效，且无法恢复为同一条"
+                }
+              >
+                <Button
+                  variant="destructive"
+                  size={confirmingStop ? "sm" : "icon-sm"}
+                  onClick={handleStopClick}
+                  onBlur={() => setConfirmingStop(false)}
+                  disabled={stop.isPending}
+                  aria-label={confirmingStop ? "确认断开映射" : "断开映射"}
+                >
+                  {/* 与自动映射开关的图标区分：断开用 PowerOff，
+                      否则同一张卡片上两个相似图标表达不同含义 */}
+                  {confirmingStop ? "确认断开?" : <PowerOff />}
+                </Button>
+              </Hint>
+            )}
+
+            {/* 定时关闭：只对运行中的映射可设，已断开的设了没有意义。
+                value 恒为空串——当前时长无法从 expiresAt 反推回预设档，
+                这里只作为「选一个新时长」的入口，当前状态由左侧倒计时徽章表达。 */}
+            {active && !isHistory && (
+              <Select
+                value=""
+                onValueChange={(v) =>
+                  setExpiry.mutate({
+                    id: tunnel.id,
+                    minutes: v === "0" ? null : Number(v),
+                  })
+                }
+                disabled={setExpiry.isPending}
+              >
+                <Hint
+                  label={
+                    tunnel.expiresAt
+                      ? "更改或取消定时关闭"
+                      : "设定定时关闭，到点自动断开"
+                  }
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-9 justify-center px-0 [&>svg:last-child]:hidden"
+                    aria-label="定时关闭"
+                  >
+                    <Timer
+                      className={cn(
+                        "size-4",
+                        tunnel.expiresAt
+                          ? "text-foreground"
+                          : "text-muted-foreground",
+                      )}
+                    />
+                  </SelectTrigger>
+                </Hint>
+                {/* 触发器只有 36px 宽，面板需自己撑开到能放下「取消定时」 */}
+                <SelectContent align="end" className="min-w-28">
+                  {EXPIRY_OPTIONS.map((o) => (
+                    <SelectItem key={o.value} value={o.value}>
+                      {o.value === "0" ? "取消定时" : o.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+
+            {/* 收藏：映射页据此置顶分区；历史页只读展示，不提供切换 */}
+            {!isHistory && (
+              <Hint
+                label={tunnel.favorite ? "取消收藏" : "收藏，置顶到收藏分区"}
+              >
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() =>
+                    setFavorite.mutate({
+                      id: tunnel.id,
+                      favorite: !tunnel.favorite,
+                    })
+                  }
+                  disabled={setFavorite.isPending}
+                  aria-pressed={tunnel.favorite}
+                  aria-label={tunnel.favorite ? "取消收藏" : "收藏"}
+                >
+                  <Star
+                    className={cn(
+                      tunnel.favorite && "fill-status-pending text-status-pending",
+                    )}
+                  />
+                </Button>
+              </Hint>
+            )}
+          </div>
+
+          {/* 开机自动映射开关。只属于映射面板：
+              历史里的记录是回顾，不该能配置自动拉起。
+
+              它是低频操作，但「已开启」本身是一种状态，因此开启时常驻显示、
+              关闭时才跟着低频组悬停浮现。放在两组交界处，常驻时紧挨主操作，不留空洞。
+
+              图标用 Repeat 而非 Power——后者太像「启动/断开」，与断开按钮撞语义；
+              也不用日历/闹钟类图标，那会和定时关闭撞。
+              Repeat 表达的是「每次启动都重来一遍」，正是这个开关的含义。
+
+              语义完全由 tooltip 与 aria-label 承载，因此两者都必须
+              写全「开 / 关」当前态，不能只写动作。 */}
+          {!isHistory && (
             <Hint
               label={
-                confirmingStop
-                  ? "再次点击确认断开"
-                  : fixedUrl
-                    ? "断开映射。链接会立即失效，重连后仍是这个域名"
-                    : "断开映射。链接会立即失效，且无法恢复为同一条"
+                autoStart
+                  ? fixedUrl
+                    ? "已开启：下次启动 Easy Port 时自动映射此端口，仍用绑定的域名。点击关闭。"
+                    : "已开启：下次启动 Easy Port 时自动映射此端口。会分配一条新链接，旧链接无法恢复。点击关闭。"
+                  : "已关闭：下次启动 Easy Port 时不会自动映射此端口。点击开启。"
               }
             >
               <Button
-                variant="destructive"
-                size={confirmingStop ? "sm" : "icon-sm"}
-                onClick={handleStopClick}
-                onBlur={() => setConfirmingStop(false)}
-                disabled={stop.isPending}
-                aria-label={confirmingStop ? "确认断开映射" : "断开映射"}
+                variant={autoStart ? "secondary" : "ghost"}
+                size="icon-sm"
+                onClick={() =>
+                  setAutoStart.mutate({ id: tunnel.id, enabled: !autoStart })
+                }
+                disabled={setAutoStart.isPending}
+                aria-pressed={autoStart}
+                aria-label={
+                  autoStart
+                    ? "已开启下次启动时自动映射，点击关闭"
+                    : "已关闭下次启动时自动映射，点击开启"
+                }
+                className={cn(!autoStart && REVEAL)}
               >
-                {/* 与自动映射开关的图标区分：断开用 PowerOff，
-                    否则同一张卡片上两个相似图标表达不同含义 */}
-                {confirmingStop ? "确认断开?" : <PowerOff />}
+                <Repeat className={cn(autoStart && "text-foreground")} />
               </Button>
             </Hint>
           )}
 
-          {/* 未运行时，重连 / 恢复占据同一个首位——它是此时最常点的按钮 */}
+          {/* 未运行时，重连 / 恢复是此时最常点的按钮，常驻 */}
           {!active && (
             <Hint
               label={
@@ -388,119 +599,7 @@ export function TunnelCard({
             </Hint>
           )}
 
-          {/* 2. 定时关闭：只对运行中的映射可设，已断开的设了没有意义。
-                 value 恒为空串——当前时长无法从 expiresAt 反推回预设档，
-                 这里只作为「选一个新时长」的入口，当前状态由左侧倒计时徽章表达。 */}
-          {active && !isHistory && (
-            <Select
-              value=""
-              onValueChange={(v) =>
-                setExpiry.mutate({
-                  id: tunnel.id,
-                  minutes: v === "0" ? null : Number(v),
-                })
-              }
-              disabled={setExpiry.isPending}
-            >
-              <Hint
-                label={
-                  tunnel.expiresAt
-                    ? "更改或取消定时关闭"
-                    : "设定定时关闭，到点自动断开"
-                }
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-9 justify-center px-0 [&>svg:last-child]:hidden"
-                  aria-label="定时关闭"
-                >
-                  <Timer
-                    className={cn(
-                      "size-4",
-                      tunnel.expiresAt
-                        ? "text-primary"
-                        : "text-muted-foreground",
-                    )}
-                  />
-                </SelectTrigger>
-              </Hint>
-              {/* 触发器只有 36px 宽，面板需自己撑开到能放下「取消定时」 */}
-              <SelectContent align="end" className="min-w-28">
-                {EXPIRY_OPTIONS.map((o) => (
-                  <SelectItem key={o.value} value={o.value}>
-                    {o.value === "0" ? "取消定时" : o.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          )}
-
-          {/* 3. 收藏：映射页据此置顶分区；历史页只读展示，不提供切换 */}
-          {!isHistory && (
-            <Hint
-              label={tunnel.favorite ? "取消收藏" : "收藏，置顶到收藏分区"}
-            >
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() =>
-                  setFavorite.mutate({
-                    id: tunnel.id,
-                    favorite: !tunnel.favorite,
-                  })
-                }
-                disabled={setFavorite.isPending}
-                aria-pressed={tunnel.favorite}
-                aria-label={tunnel.favorite ? "取消收藏" : "收藏"}
-              >
-                <Star
-                  className={cn(
-                    tunnel.favorite && "fill-status-pending text-status-pending",
-                  )}
-                />
-              </Button>
-            </Hint>
-          )}
-
-          {/* 4. 开机自动映射开关。只属于映射面板：
-                 历史里的记录是回顾，不该能配置自动拉起。
-
-                 图标用 Repeat 而非 Power——后者太像「启动/断开」，与旁边的
-                 断开按钮撞语义；也不用日历/闹钟类图标，那会和左边的定时关闭撞。
-                 Repeat 表达的是「每次启动都重来一遍」，正是这个开关的含义。
-
-                 语义完全由 tooltip 与 aria-label 承载，因此两者都必须
-                 写全「开 / 关」当前态，不能只写动作。 */}
-          {!isHistory && (
-            <Hint
-              label={
-                autoStart
-                  ? fixedUrl
-                    ? "已开启：下次启动 Easy Port 时自动映射此端口，仍用绑定的域名。点击关闭。"
-                    : "已开启：下次启动 Easy Port 时自动映射此端口。会分配一条新链接，旧链接无法恢复。点击关闭。"
-                  : "已关闭：下次启动 Easy Port 时不会自动映射此端口。点击开启。"
-              }
-            >
-              <Button
-                variant={autoStart ? "secondary" : "ghost"}
-                size="icon-sm"
-                onClick={() =>
-                  setAutoStart.mutate({ id: tunnel.id, enabled: !autoStart })
-                }
-                disabled={setAutoStart.isPending}
-                aria-pressed={autoStart}
-                aria-label={
-                  autoStart
-                    ? "已开启下次启动时自动映射，点击关闭"
-                    : "已关闭下次启动时自动映射，点击开启"
-                }
-              >
-                <Repeat className={cn(autoStart && "text-primary")} />
-              </Button>
-            </Hint>
-          )}
-
-          {/* 5 / 6. 复制与浏览器打开：对「链接」的操作，排在对「映射」的操作之后 */}
+          {/* 复制与浏览器打开：对「链接」的操作，运行中最常用，常驻 */}
           {tunnel.publicUrl && (
             <>
               <Hint label="复制链接到剪贴板">
@@ -524,45 +623,6 @@ export function TunnelCard({
                 </Button>
               </Hint>
             </>
-          )}
-
-          {/* 收尾的破坏性 / 收纳操作，与上面的常用操作拉开距离 */}
-          {isHistory && (
-            <Hint
-              label={
-                fixedUrl
-                  ? "彻底删除该记录，并删掉 Cloudflare 上的隧道与 DNS 记录，不可撤销"
-                  : "彻底删除该记录，不可撤销"
-              }
-            >
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() =>
-                  remove.mutate({ id: tunnel.id, port: tunnel.port })
-                }
-                disabled={remove.isPending}
-                aria-label="彻底删除该记录"
-              >
-                <Trash2 />
-              </Button>
-            </Hint>
-          )}
-
-          {!isHistory && !active && (
-            <Hint label="归档：从映射列表移走，记录仍保留在历史中">
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() =>
-                  setArchived.mutate({ id: tunnel.id, archived: true })
-                }
-                disabled={setArchived.isPending}
-                aria-label="归档"
-              >
-                <Archive />
-              </Button>
-            </Hint>
           )}
         </div>
       </CardContent>

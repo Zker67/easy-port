@@ -317,7 +317,7 @@ function BoundRow({ tunnel }: { tunnel: Tunnel }) {
           <button
             type="button"
             onClick={() => void openUrl(url).catch(() => {})}
-            className="selectable truncate font-mono outline-none hover:text-primary hover:underline focus-visible:text-primary focus-visible:underline"
+            className="selectable truncate font-mono outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
           >
             {tunnel.hostname}
           </button>

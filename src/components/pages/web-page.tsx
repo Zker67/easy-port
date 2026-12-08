@@ -376,7 +376,7 @@ function RunSection({ view }: { view: WebConsoleView }) {
               <button
                 type="button"
                 onClick={() => void openUrl(view.publicUrl!)}
-                className="selectable min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-xs text-muted-foreground underline-offset-2 outline-none hover:text-primary hover:underline focus-visible:text-primary focus-visible:underline"
+                className="selectable min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-xs text-muted-foreground underline-offset-2 outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
               >
                 {view.publicUrl}
               </button>

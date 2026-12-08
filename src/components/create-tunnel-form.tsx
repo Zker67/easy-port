@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Loader2, Plus, Timer } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -43,6 +43,7 @@ export function CreateTunnelForm() {
   const create = useCreateTunnel();
   const timeoutSecs = useUrlTimeoutSecs();
   const waitingHint = useWaitingHint(create.isPending, timeoutSecs);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const portNumber = Number(port);
   const portValid =
@@ -52,6 +53,12 @@ export function CreateTunnelForm() {
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    // 端口还空着时按钮不置灰（置灰会让唯一的主按钮显得没精神），
+    // 点它就把光标送回输入框，告诉用户先填什么
+    if (port === "") {
+      inputRef.current?.focus();
+      return;
+    }
     if (!portValid || create.isPending) return;
     const minutes = Number(expiry);
     create.mutate(
@@ -73,10 +80,12 @@ export function CreateTunnelForm() {
       <form
         onSubmit={handleSubmit}
         className={cn(
-          "flex items-center rounded-xl border bg-card p-1.5 shadow-xs transition-colors",
-          // 聚焦时整条高亮，强化「这是一个整体」
-          "focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/40",
-          portInvalid && "border-destructive/60",
+          "flex items-center rounded-xl border bg-card p-1 shadow-xs transition-[border-color,box-shadow]",
+          // 聚焦时不加粗边框，只把 1px 细边提亮一点，外面铺一层极淡的弥散光晕：
+          // 像桌面命令栏，而不是浏览器默认的焦点框
+          "focus-within:border-ring/45",
+          "focus-within:shadow-[0_0_0_3px_color-mix(in_oklab,var(--ring)_10%,transparent),0_6px_24px_-8px_color-mix(in_oklab,var(--ring)_40%,transparent)]",
+          portInvalid && "border-destructive/60 focus-within:border-destructive/60",
         )}
       >
         {/* 端口段：前缀写死 localhost:，用户只需填数字。
@@ -94,6 +103,9 @@ export function CreateTunnelForm() {
             inputMode="numeric"
             autoComplete="off"
             placeholder="3000"
+            ref={inputRef}
+            // 端口框只收数字，「/」在这里永远无效，因此放行给映射页的「/ 跳到搜索」快捷键
+            data-slash-search=""
             value={port}
             // 只保留数字，从源头挡掉粘贴进来的杂字符
             onChange={(e) => setPort(e.target.value.replace(/\D/g, ""))}
@@ -102,7 +114,7 @@ export function CreateTunnelForm() {
             aria-label="本机端口"
             aria-invalid={portInvalid}
             className={cn(
-              "selectable h-9 w-full min-w-0 bg-transparent font-mono text-sm",
+              "selectable h-8 w-full min-w-0 bg-transparent font-mono text-sm",
               "outline-none placeholder:text-muted-foreground/50",
             )}
           />
@@ -124,7 +136,7 @@ export function CreateTunnelForm() {
               <Timer
                 className={cn(
                   "size-3.5",
-                  expiry !== "0" && "text-primary",
+                  expiry !== "0" && "text-foreground",
                 )}
               />
               <SelectValue />
@@ -139,11 +151,13 @@ export function CreateTunnelForm() {
           </Select>
         </Hint>
 
+        {/* 全应用唯一的高对比实心按钮：深色主题下白底黑字，浅色主题下黑底白字。
+            导航、筛选的选中态都已退成浅灰底，视线自然落在这里 */}
         <Button
           type="submit"
           size="sm"
-          className="ml-1 shrink-0 gap-1.5"
-          disabled={!portValid || create.isPending}
+          className="ml-1 shrink-0 gap-1.5 bg-foreground text-background hover:bg-foreground/85"
+          disabled={portInvalid || create.isPending}
         >
           {create.isPending ? (
             <Loader2 className="animate-spin" />
@@ -154,6 +168,15 @@ export function CreateTunnelForm() {
             <Plus />
           )}
           {create.isPending ? "建立中" : "映射"}
+          {/* 回车即提交的提示：命令栏的「键盘优先」感主要来自这种小标记 */}
+          {!create.isPending && (
+            <kbd
+              aria-hidden
+              className="ml-0.5 rounded border border-background/25 px-1 font-sans text-[10px] leading-4 text-background/70"
+            >
+              ↵
+            </kbd>
+          )}
         </Button>
       </form>
 

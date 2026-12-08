@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  History,
-  Link2,
-  MonitorSmartphone,
-  Plug,
-  Settings,
-  Waypoints,
-} from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 
+import {
+  DomainIcon,
+  EngineIcon,
+  HistoryIcon,
+  MappingIcon,
+  SettingsIcon,
+  WebIcon,
+  type NavIconProps,
+} from "@/components/nav-icons";
 import { Hint } from "@/components/ui/tooltip";
+import { Glide } from "@/lib/motion";
 import {
   SIDEBAR_COLLAPSED_WIDTH,
   SIDEBAR_SNAP_WIDTH,
@@ -22,7 +24,7 @@ export type Page = "mappings" | "history" | "domains" | "web" | "engine" | "sett
 const ITEMS: {
   id: Page;
   label: string;
-  icon: typeof Waypoints;
+  icon: ComponentType<NavIconProps>;
   hint: string;
   /** 放在左下角的底部组，与 vibe-atlas 一致 */
   bottom?: true;
@@ -30,37 +32,37 @@ const ITEMS: {
   {
     id: "mappings",
     label: "映射",
-    icon: Waypoints,
+    icon: MappingIcon,
     hint: "工作台：建立映射，管理运行中与已断开的条目",
   },
   {
     id: "history",
     label: "历史",
-    icon: History,
+    icon: HistoryIcon,
     hint: "全部记录（含已归档），可恢复到映射页或彻底删除",
   },
   {
     id: "domains",
     label: "域名",
-    icon: Link2,
+    icon: DomainIcon,
     hint: "自有域名：Cloudflare Token、域名列表与绑定",
   },
   {
     id: "web",
     label: "Web",
-    icon: MonitorSmartphone,
+    icon: WebIcon,
     hint: "远程控制台：在手机等其他设备上查看与开关映射",
   },
   {
     id: "engine",
     label: "引擎",
-    icon: Plug,
+    icon: EngineIcon,
     hint: "穿透引擎 cloudflared：来源、版本与工作原理",
   },
   {
     id: "settings",
     label: "设置",
-    icon: Settings,
+    icon: SettingsIcon,
     hint: "开机自启等应用级选项",
     bottom: true,
   },
@@ -166,26 +168,29 @@ export function Sidebar({
           aria-selected={active}
           onClick={() => onChange(id)}
           className={cn(
-            "flex items-center gap-2.5 rounded-lg py-2 text-sm transition-colors outline-none",
+            // relative z-10：盖在 Glide 高亮块上面
+            "relative z-10 flex items-center gap-2.5 rounded-lg py-2 text-sm outline-none",
+            "transition-[color,background-color] duration-150",
             "focus-visible:ring-2 focus-visible:ring-ring",
             // 收起态图标居中；展开态左对齐
             showLabels ? "px-3" : "justify-center px-0",
+            // 选中的底色由 Glide 画（切换时滑过去），这里只管文字：前景色加粗。
+            // 不用左竖线（个人风格约定），也不用实心主题色（实心只留给「映射」主按钮）
             active
-              ? "bg-primary text-primary-foreground"
-              : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              ? "font-medium text-foreground"
+              : "text-muted-foreground hover:bg-foreground/4 hover:text-foreground dark:hover:bg-foreground/5",
           )}
         >
           <span className="relative shrink-0">
-            <Icon className="size-4" />
+            {/* 自绘图标：悬停播一次、选中时循环，见 nav-icons.tsx */}
+            <Icon className="size-[18px]" />
             {/* 收起后没地方放角标，改成图标右上角的小圆点，
                 否则「有几条在跑」这个信息在图标态会完全消失 */}
             {showBadge && !showLabels && (
               <span
                 className={cn(
                   "absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2",
-                  active
-                    ? "bg-primary-foreground ring-primary"
-                    : "bg-primary ring-card",
+                  "bg-status-online ring-sidebar",
                 )}
               />
             )}
@@ -198,8 +203,8 @@ export function Sidebar({
                   className={cn(
                     "min-w-5 rounded-full px-1.5 py-0.5 text-center text-[11px] leading-none",
                     active
-                      ? "bg-primary-foreground/20 text-primary-foreground"
-                      : "bg-primary/15 text-primary",
+                      ? "bg-foreground/10 text-foreground"
+                      : "bg-foreground/8 text-muted-foreground",
                   )}
                 >
                   {activeCount}
@@ -225,8 +230,17 @@ export function Sidebar({
         role="tablist"
         aria-orientation="vertical"
         aria-label="主导航"
-        className="flex h-full flex-col gap-1 overflow-hidden border-r border-border bg-card/40 p-2"
+        className="relative flex h-full flex-col gap-1 overflow-hidden border-r border-border bg-sidebar p-2"
       >
+        {/* 选中高亮：切换时用弹簧从旧选中项滑到新选中项（与 vibe-atlas 同一套手感）。
+            浅色主题是灰侧栏上一块浮起的白卡片——灰底叠灰显脏、完全不铺底又太弱；
+            深色主题是一层浅白底加极细内描边 */}
+        <Glide
+          className={cn(
+            "bg-background shadow-[0_1px_2px_0_color-mix(in_oklab,var(--foreground)_8%,transparent),0_0_0_1px_color-mix(in_oklab,var(--foreground)_7%,transparent)]",
+            "dark:bg-foreground/10 dark:shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_6%,transparent)]",
+          )}
+        />
         {ITEMS.filter((item) => !item.bottom).map(renderItem)}
 
         {/* 左下角底部组：设置，用分隔线和上面的导航分开 */}

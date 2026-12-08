@@ -22,10 +22,13 @@ export function TagEditor({
   id,
   tags,
   className,
+  addButtonClassName,
 }: {
   id: string;
   tags: string[];
   className?: string;
+  /** 只作用于「+ 标签」入口，卡片据此把它做成悬停才浮现 */
+  addButtonClassName?: string;
 }) {
   const setTags = useSetTags();
   const allTags = useAllTags();
@@ -74,8 +77,8 @@ export function TagEditor({
             // 实心药丸：与备注那行的纯文本拉开形状差异。
             // 标签是「一类东西」，视觉上就该是可数、成组、边界清晰的色块。
             "group/tag inline-flex items-center gap-0.5 rounded-full",
-            "bg-primary/10 py-0.5 pl-2 pr-1 text-[11px] leading-none font-medium",
-            "text-primary/90 transition-colors hover:bg-primary/15",
+            "bg-foreground/8 py-0.5 pl-2 pr-1 text-[11px] leading-none font-medium",
+            "text-foreground/85 transition-colors hover:bg-foreground/12",
           )}
         >
           {tag}
@@ -156,9 +159,10 @@ export function TagEditor({
                 // 虚线勾出「这里还能再放一枚」的空位，形状与实心标签一致，
                 // 只是没有填充——不能只靠淡色，那样在深色主题下几乎看不见
                 "border border-dashed border-border text-muted-foreground",
-                "transition-colors outline-none",
-                "hover:border-solid hover:border-primary/40 hover:bg-primary/10 hover:text-primary",
+                "transition-[color,background-color,border-color,opacity] outline-none",
+                "hover:border-solid hover:border-foreground/25 hover:bg-foreground/5 hover:text-foreground",
                 "focus-visible:ring-2 focus-visible:ring-ring focus-visible:text-foreground",
+                addButtonClassName,
               )}
             >
               <Plus className="size-2.5" />

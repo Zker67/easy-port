@@ -1,5 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Archive, Search, Star, Tags } from "lucide-react";
+import {
+  AnimatePresence,
+  LayoutGroup,
+  MotionConfig,
+  motion,
+  type Transition,
+} from "motion/react";
 
 import { CreateTunnelForm } from "@/components/create-tunnel-form";
 import { TunnelCard } from "@/components/tunnel-card";
@@ -16,9 +23,24 @@ import {
   type Tunnel,
   type TunnelMetrics,
 } from "@/lib/tunnel-api";
+import { Glide } from "@/lib/motion";
+import { SEGMENT_GROUP, SEGMENT_PILL, segmentItem } from "@/lib/segmented";
 import { cn } from "@/lib/utils";
 
 type Filter = "all" | "favorite" | "running" | "stopped";
+
+/**
+ * 卡片动画：与 index.css 的 --spring-pop 同一手感（380ms、轻微回弹，来自 vibe-atlas），
+ * 侧栏高亮、筛选药丸、卡片换位因此是一个节奏。
+ * 位置变化（在分组间换位、上方卡片被归档后补位）走 layout 动画；
+ * 出现与离开互为镜像：从下方 6px 淡入，离开时原路淡出回下方。
+ */
+const CARD_TRANSITION: Transition = { type: "spring", visualDuration: 0.38, bounce: 0.15 };
+const CARD_HIDDEN = { opacity: 0, y: 6 };
+
+type Row =
+  | { kind: "header"; id: string; title: string; icon: typeof Star | null; count: number }
+  | { kind: "card"; tunnel: Tunnel };
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "全部" },
@@ -48,6 +70,7 @@ export function MappingsPage({
   const allTags = useAllTags();
   const [filter, setFilter] = useState<Filter>("all");
   const [keyword, setKeyword] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   // 选中的标签，空集表示不按标签过滤
   const [activeTags, setActiveTags] = useState<string[]>([]);
 
@@ -94,6 +117,37 @@ export function MappingsPage({
     { id: "stopped" as const, title: "已关闭", icon: null, items: stopped },
   ].filter((s) => filter === "all" || filter === s.id);
 
+  // 分组标题与卡片拍平成一个列表交给 AnimatePresence：
+  // 卡片换分组时 key 不变、不会重新挂载，layout 动画就能把它平滑地移到新位置，
+  // 而不是在旧分组消失、再在新分组凭空出现
+  const rows: Row[] = sections.flatMap((s) =>
+    s.items.length === 0
+      ? []
+      : [
+          { kind: "header" as const, id: s.id, title: s.title, icon: s.icon, count: s.items.length },
+          ...s.items.map((t) => ({ kind: "card" as const, tunnel: t })),
+        ],
+  );
+
+  // 「/」跳到搜索框：桌面工具的通行快捷键。正在别的输入框里打字时不抢，
+  // 端口框例外（它只收数字，「/」在那里永远无效，见 data-slash-search）
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      const target = e.target as HTMLElement | null;
+      const editable =
+        target !== null &&
+        (target.isContentEditable ||
+          target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA");
+      if (editable && !target.hasAttribute("data-slash-search")) return;
+      e.preventDefault();
+      searchRef.current?.focus();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const inactiveCount = visible.filter(
     (t) => !isActive(t.status) && !t.favorite,
   ).length;
@@ -120,19 +174,17 @@ export function MappingsPage({
 
       {/* 筛选与搜索 */}
       <div className="flex items-center gap-2">
-        <div className="flex items-center gap-1 rounded-lg border border-border p-0.5">
+        {/* 这一行是辅助信息，视觉重量要低于上面的命令栏：
+            分段控件去掉描边只留极淡的底（选中药丸会滑动），搜索框平时无边框，聚焦才显形 */}
+        <div className={SEGMENT_GROUP}>
+          <Glide className={SEGMENT_PILL} />
           {FILTERS.map((f) => (
             <button
               key={f.id}
               type="button"
+              aria-pressed={filter === f.id}
               onClick={() => setFilter(f.id)}
-              className={cn(
-                "rounded-md px-2.5 py-1 text-xs transition-colors outline-none",
-                "focus-visible:ring-2 focus-visible:ring-ring",
-                filter === f.id
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:bg-accent hover:text-foreground",
-              )}
+              className={segmentItem(filter === f.id)}
             >
               {f.label}
             </button>
@@ -142,12 +194,32 @@ export function MappingsPage({
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
+            ref={searchRef}
             placeholder="搜索端口、备注或网页标题"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            className="selectable pl-8"
-            aria-label="搜索映射"
+            onKeyDown={(e) => {
+              // Esc：有内容先清空，再按一次离开搜索框
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              if (keyword) setKeyword("");
+              else e.currentTarget.blur();
+            }}
+            className={cn(
+              "peer selectable border-transparent bg-transparent pr-8 pl-8 dark:bg-transparent",
+              "hover:bg-foreground/4",
+              "focus-visible:border-border focus-visible:bg-card focus-visible:ring-0",
+            )}
+            aria-label="搜索映射（快捷键 /）"
           />
+          {!keyword && (
+            <kbd
+              aria-hidden
+              className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border px-1.5 font-sans text-[10px] leading-4 text-muted-foreground peer-focus-visible:hidden"
+            >
+              /
+            </kbd>
+          )}
         </div>
 
         {inactiveCount > 0 && (
@@ -185,7 +257,7 @@ export function MappingsPage({
                   "rounded border px-1.5 py-0.5 text-[11px] leading-none transition-colors outline-none",
                   "focus-visible:ring-2 focus-visible:ring-ring",
                   on
-                    ? "border-primary bg-primary/10 text-primary"
+                    ? "border-foreground/30 bg-foreground/8 text-foreground"
                     : "border-dashed border-border text-muted-foreground hover:border-solid hover:text-foreground",
                 )}
               >
@@ -232,21 +304,51 @@ export function MappingsPage({
           )}
         </div>
       ) : (
-        <div className="space-y-5">
-          {sections.map(
-            (s) =>
-              s.items.length > 0 && (
-                <section key={s.id} className="space-y-2">
-                  <h2 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                    {s.icon && <s.icon className="size-3.5" />}
-                    {s.title}
-                    <span className="tabular-nums">({s.items.length})</span>
-                  </h2>
-                  <div className="space-y-2">{s.items.map(renderCard)}</div>
-                </section>
-              ),
-          )}
-        </div>
+        // reducedMotion="user"：系统开了「减少动态效果」时只保留淡入淡出
+        <MotionConfig reducedMotion="user">
+          <LayoutGroup>
+            {/* popLayout 会把离场元素改成绝对定位，父级必须是定位容器 */}
+            <div className="relative flex flex-col gap-2">
+              {/* initial={false}：切页回来不让整列卡片重放一遍入场 */}
+              <AnimatePresence mode="popLayout" initial={false}>
+                {rows.map((row, i) =>
+                  row.kind === "header" ? (
+                    <motion.h2
+                      key={`header-${row.id}`}
+                      layout="position"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      exit={{ opacity: 0 }}
+                      transition={CARD_TRANSITION}
+                      className={cn(
+                        "flex items-center gap-1.5 text-xs font-medium text-muted-foreground",
+                        // 分组之间的间距由标题自己带，第一个标题不留
+                        i > 0 && "pt-3",
+                      )}
+                    >
+                      {row.icon && <row.icon className="size-3.5" />}
+                      {row.title}
+                      <span className="tabular-nums">({row.count})</span>
+                    </motion.h2>
+                  ) : (
+                    <motion.div
+                      key={row.tunnel.id}
+                      // 只动位置不动尺寸：卡片高度变化（如展开绑定表单）时
+                      // 用 scale 补间会把文字拉伸变形
+                      layout="position"
+                      initial={CARD_HIDDEN}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={CARD_HIDDEN}
+                      transition={CARD_TRANSITION}
+                    >
+                      {renderCard(row.tunnel)}
+                    </motion.div>
+                  ),
+                )}
+              </AnimatePresence>
+            </div>
+          </LayoutGroup>
+        </MotionConfig>
       )}
     </div>
   );

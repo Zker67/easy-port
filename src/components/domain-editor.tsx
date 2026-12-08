@@ -25,59 +25,77 @@ const CONFIRM_WINDOW_MS = 3000;
 export const SUB_RE = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
- * 卡片上的自有域名一行：未绑定时是「绑定自有域名」入口，已绑定时是解绑入口。
+ * 卡片链接行里的自有域名入口：未绑定时是「绑定自有域名」，已绑定时是域名标记 + 解绑。
  *
- * 没填 Cloudflare Token 时整行不出现——入口在「域名」页，卡片上不常驻一个用不了的按钮。
- * 绑定表单就地展开（子域名前缀 + 域名下拉），不弹窗，与备注的就地编辑一致。
+ * 没填 Cloudflare Token 时不出现——入口在「域名」页，卡片上不常驻一个用不了的按钮。
+ * 绑定表单（`DomainBindForm`）由卡片在下方另起一行展开，不挤在链接行里。
+ * `revealClassName` 给低频操作用：卡片据此做成悬停才浮现。
  */
-export function DomainEditor({ tunnel }: { tunnel: Tunnel }) {
+export function DomainEditor({
+  tunnel,
+  onStartBind,
+  revealClassName,
+}: {
+  tunnel: Tunnel;
+  onStartBind: () => void;
+  revealClassName?: string;
+}) {
   const status = useCloudflareStatus();
   const configured = status.data?.configured ?? false;
-  const [editing, setEditing] = useState(false);
-  const bind = useBindDomain();
   if (tunnel.hostname) {
     return (
-      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Link2 className="size-3 shrink-0 text-primary" />
-        <span>自有域名</span>
-        <UnbindDomainButton tunnel={tunnel} />
-      </div>
+      <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+        <Hint label="自有域名：重连后链接不变">
+          <span role="img" aria-label="自有域名" className="inline-flex">
+            <Link2 className="size-3 text-foreground/80" />
+          </span>
+        </Hint>
+        <span className={cn("inline-flex", revealClassName)}>
+          <UnbindDomainButton tunnel={tunnel} />
+        </span>
+      </span>
     );
   }
 
   if (!configured) return null;
 
-  if (editing) {
-    return (
-      <BindForm
-        tunnel={tunnel}
-        pending={bind.isPending}
-        onCancel={() => setEditing(false)}
-        onSubmit={(zoneId, sub) =>
-          bind.mutate(
-            { id: tunnel.id, zoneId, sub },
-            { onSuccess: () => setEditing(false) },
-          )
-        }
-      />
-    );
-  }
-
   return (
     <Hint label="用你在 Cloudflare 上的域名代替随机链接，重启后不变">
       <button
         type="button"
-        onClick={() => setEditing(true)}
+        onClick={onStartBind}
         className={cn(
-          "inline-flex items-center gap-1 rounded py-0.5 text-xs outline-none transition-colors",
+          "inline-flex shrink-0 items-center gap-1 rounded py-0.5 text-xs outline-none transition-[color,opacity]",
           "text-muted-foreground/50 hover:text-muted-foreground",
           "focus-visible:text-foreground focus-visible:underline focus-visible:underline-offset-2",
+          revealClassName,
         )}
       >
         <Link2 className="size-3" />
         绑定自有域名
       </button>
     </Hint>
+  );
+}
+
+/** 绑定表单：子域名前缀 + 域名下拉，就地展开，不弹窗，与备注的就地编辑一致 */
+export function DomainBindForm({
+  tunnel,
+  onDone,
+}: {
+  tunnel: Tunnel;
+  onDone: () => void;
+}) {
+  const bind = useBindDomain();
+  return (
+    <BindForm
+      tunnel={tunnel}
+      pending={bind.isPending}
+      onCancel={onDone}
+      onSubmit={(zoneId, sub) =>
+        bind.mutate({ id: tunnel.id, zoneId, sub }, { onSuccess: onDone })
+      }
+    />
   );
 }
 

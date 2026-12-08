@@ -16,17 +16,25 @@
   --popover-foreground: oklch(0.145 0 0);
   --primary: oklch(0.54 0.21 255);
   --primary-foreground: oklch(0.985 0 0);
-  /* 中性面板带极轻微蓝调，避免与主色并置时显脏 */
-  --secondary: oklch(0.968 0.008 255);
-  --secondary-foreground: oklch(0.24 0.04 255);
-  --muted: oklch(0.968 0.008 255);
-  --muted-foreground: oklch(0.552 0.026 255);
-  --accent: oklch(0.952 0.019 255);
-  --accent-foreground: oklch(0.24 0.05 255);
+  /* 中性面板接近纯灰，只留一丝冷调：大面积蓝调会让整个界面偏「后台面板」，
+     主题蓝只该出现在焦点环与开关这类少数位置 */
+  --secondary: oklch(0.967 0.003 260);
+  --secondary-foreground: oklch(0.24 0.01 260);
+  --muted: oklch(0.967 0.003 260);
+  --muted-foreground: oklch(0.55 0.012 260);
+  --accent: oklch(0.95 0.005 260);
+  --accent-foreground: oklch(0.24 0.01 260);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.918 0.012 255);
-  --input: oklch(0.918 0.012 255);
+  --border: oklch(0.92 0.004 260);
+  --input: oklch(0.92 0.004 260);
   --ring: oklch(0.54 0.21 255);
+  /* 侧栏底：比内容区略灰一点，选中项的白卡片才浮得起来 */
+  --sidebar: oklch(0.975 0.002 260);
+
+  /* 弹簧曲线，与 vibe-atlas 同一条（约 3.6% 的轻微回弹）：
+     选中高亮滑动、浮层弹出都走它，全应用一个手感 */
+  --spring-pop: linear(0, 0.0251, 0.0892, 0.1779, 0.2798, 0.3862, 0.4908, 0.5891, 0.6782, 0.7567, 0.8239, 0.8798, 0.9252, 0.9609, 0.9881, 1.0079, 1.0215, 1.0302, 1.0349, 1.0366, 1.036, 1.0339, 1.0308, 1.0272, 1.0233, 1.0194, 1.0158, 1.0124, 1.0095, 1.0069, 1.0048, 1.0031, 1);
+  --spring-pop-duration: 380ms;
 
   /* 隧道状态色：运行中 / 启动中 / 出错 */
   --status-online: oklch(0.72 0.19 145);
@@ -35,25 +43,27 @@
 }
 
 .dark {
-  --background: oklch(0.145 0.006 255);
+  /* 深色接近纯灰黑（Raycast / Linear 的做法），彩度压到几乎为零 */
+  --background: oklch(0.145 0.002 260);
   --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0.010 255);
+  --card: oklch(0.19 0.003 260);
   --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.269 0.014 255);
+  --popover: oklch(0.235 0.004 260);
   --popover-foreground: oklch(0.985 0 0);
   /* 深色下提高明度、降低彩度，保证白字按钮与深底的对比度 */
   --primary: oklch(0.68 0.17 255);
   --primary-foreground: oklch(0.16 0.03 255);
-  --secondary: oklch(0.269 0.018 255);
+  --secondary: oklch(0.255 0.004 260);
   --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0.018 255);
-  --muted-foreground: oklch(0.712 0.030 255);
-  --accent: oklch(0.371 0.030 255);
+  --muted: oklch(0.255 0.004 260);
+  --muted-foreground: oklch(0.69 0.008 260);
+  --accent: oklch(0.32 0.006 260);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 12%);
   --input: oklch(1 0 0 / 18%);
   --ring: oklch(0.68 0.17 255);
+  --sidebar: oklch(0.165 0.0025 260);
 
   --status-online: oklch(0.77 0.18 145);
   --status-pending: oklch(0.83 0.15 85);
@@ -81,10 +91,23 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
 
   --color-status-online: var(--status-online);
   --color-status-pending: var(--status-pending);
   --color-status-error: var(--status-error);
+
+  /* 运行中状态灯的呼吸光晕：很慢、很淡，只为让「在跑」有一点生命感 */
+  --animate-breathe: breathe 2.8s ease-in-out infinite;
+  @keyframes breathe {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in oklab, var(--status-online) 45%, transparent);
+    }
+    50% {
+      box-shadow: 0 0 0 4px color-mix(in oklab, var(--status-online) 0%, transparent);
+    }
+  }
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -174,5 +197,11 @@
   /* 两条滚动条交汇的方角，默认会是一块白色补丁 */
   ::-webkit-scrollbar-corner {
     background: transparent;
+  }
+
+  /* 下拉面板打开时走弹簧，关闭仍是原来的快速淡出（与 vibe-atlas 一致） */
+  [data-slot="select-content"][data-state="open"] {
+    animation-timing-function: var(--spring-pop);
+    animation-duration: 260ms;
   }
 }

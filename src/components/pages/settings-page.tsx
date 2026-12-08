@@ -20,6 +20,8 @@ import {
   useSetUpdateSchedule,
   useUpdateSchedule,
 } from "@/hooks/use-update-schedule";
+import { Glide } from "@/lib/motion";
+import { SEGMENT_GROUP, SEGMENT_PILL, segmentItem } from "@/lib/segmented";
 import { openUrl } from "@/lib/system";
 import {
   checkForUpdates,
@@ -286,8 +288,9 @@ function Segmented<T extends string | number>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="flex items-center gap-1 rounded-lg border border-border p-0.5"
+      className={SEGMENT_GROUP}
     >
+      <Glide className={SEGMENT_PILL} />
       {options.map((o) => {
         const on = o.value === value;
         return (
@@ -298,13 +301,7 @@ function Segmented<T extends string | number>({
             aria-checked={on}
             disabled={disabled}
             onClick={() => !on && onChange(o.value)}
-            className={cn(
-              "whitespace-nowrap rounded-md px-2.5 py-1 text-xs transition-colors outline-none",
-              "focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
-              on
-                ? "bg-primary text-primary-foreground"
-                : "text-muted-foreground hover:bg-accent hover:text-foreground",
-            )}
+            className={segmentItem(on)}
           >
             {o.label}
           </button>

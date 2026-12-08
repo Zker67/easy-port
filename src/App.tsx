@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 
 import { EngineGuard } from "@/components/engine-guard";
@@ -19,9 +19,13 @@ import {
   useTunnelMetrics,
   useTunnels,
 } from "@/hooks/use-tunnels";
+import { useEntrance } from "@/lib/motion";
 
 export default function App() {
   const [page, setPage] = useState<Page>("mappings");
+  // 切页时内容淡入，而不是瞬间替换（与 vibe-atlas 一致）
+  const pageRef = useRef<HTMLDivElement>(null);
+  useEntrance(pageRef, page);
 
   const engine = useEngineStatus();
   const tunnels = useTunnels();
@@ -109,7 +113,9 @@ export default function App() {
         <Sidebar page={page} onChange={setPage} activeCount={activeCount} />
         <main className="flex-1 overflow-y-auto">
           {/* 布局随窗口宽度伸缩：窄窗口撑满，宽窗口不至于把卡片拉得过长 */}
-          <div className="mx-auto w-full max-w-5xl p-6">{renderPage()}</div>
+          <div ref={pageRef} className="mx-auto w-full max-w-5xl p-6">
+            {renderPage()}
+          </div>
         </main>
       </div>
 
