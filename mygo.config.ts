@@ -3,7 +3,7 @@ import { defineConfig } from "mygo-cli";
 export default defineConfig({
   name: "EasyPort",
   identifier: "com.zker67.easyport",
-  version: "0.5.0",
+  version: "0.6.0",
   publisher: "zker67",
   copyright: "Copyright © 2026 zker67. MIT License.",
   license: "MIT",
