@@ -84,7 +84,7 @@
     新流程下输入框在占位时就清空了，留着失败卡片才能一键重试。原测试「失败不应登记」相应改为「留下失败态」。
   - 原 `Registry.Insert` 只剩测试在用，移到测试辅助 `insertRunning`；复用条目的语义（保留收藏、标签，取消归档，作废旧定时器）改由 `begin` 承担，两条相关测试改走真实的 `Establish`。
   - 启动时自动重连、域名重连遇到「已被别的路径接手」（取消 / 正在建立 / 已在运行）时不再把条目标成失败（`superseded`）。
-  - `CHANGELOG.md` 与版本号没动：发版时再升版本、补这一节（`scripts/release.sh` 会检查）。
+  - 随 0.7.0 发布（用户 2026-12-12 要求「都完成后提交推送发布」），`CHANGELOG.md` 的 `## 0.7.0` 即更新说明。
 - 自动检查：`go vet ./...`、`go test ./...`、`bun run typecheck`、`bun run lint` 通过；
   `EASY_PORT_E2E=1` 的两条真实 cloudflared 测试通过（含「只监听 `::1` 的服务经隧道可达」）；`mygo build -skip-installer` 到临时目录成功，产物仍是单个 `EasyPort.exe`。
 - 未做：没有启动程序看窗口。MyGo 没有覆盖数据目录的办法，一启动会读真实的 `state.json` 并自动重连映射、生成公网链接，留给用户验收。
