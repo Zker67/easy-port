@@ -41,8 +41,11 @@ func (t *Tunnels) StartupWarning() *string {
 func (t *Tunnels) URLTimeoutSecs() int { return tunnel.URLTimeoutSecs }
 
 // Create 为指定本机端口创建一条公网映射；给定 expireMinutes 时同时设定定时关闭。
+//
+// 校验通过即返回建立中（starting）的条目，cloudflared 在后台拉起；
+// 结果（运行中 / 失败）由列表轮询看到。建立中调 Stop 即取消。
 func (t *Tunnels) Create(port uint16, label *string, expireMinutes *uint32) (tunnel.Tunnel, error) {
-	return t.a.registry.Create(port, label, expireMinutes)
+	return t.a.registry.CreateInBackground(port, label, expireMinutes)
 }
 
 // SetExpiry 设定或取消定时关闭；minutes 为 null / 0 表示取消。返回到期时刻。
@@ -237,6 +240,18 @@ func (s System) SetTheme(theme string) error {
 	}
 	mygo.Theme.SetSource(mygo.ThemeSource(theme))
 	s.a.registry.UpdatePrefs(func(p *store.Prefs) { p.Theme = theme })
+	return nil
+}
+
+// CloseAction 返回关闭主窗口时的行为：tray / quit，未设置过时为 quit。
+func (s System) CloseAction() string { return normalizeCloseAction(s.a.registry.Prefs().CloseAction) }
+
+// SetCloseAction 设置关闭主窗口时是缩到托盘还是退出，并落盘。下次关窗即生效。
+func (s System) SetCloseAction(action string) error {
+	if normalizeCloseAction(action) != action {
+		return errors.New("未知的关闭行为：" + action)
+	}
+	s.a.registry.UpdatePrefs(func(p *store.Prefs) { p.CloseAction = action })
 	return nil
 }
 

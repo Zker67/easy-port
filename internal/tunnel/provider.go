@@ -8,6 +8,7 @@
 package tunnel
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 
@@ -21,10 +22,7 @@ type SiteInfo = store.SiteInfo
 type StatusKind string
 
 const (
-	// StatusStarting：子进程已拉起，尚未解析到公网链接。
-	//
-	// **当前为预留状态，没有任何代码产生它**：建立流程是拿到链接后才登记，
-	// 登记时直接为 running。见 plans/2026-09-10-ux-polish/09-improvements.md 的 A 条。
+	// StatusStarting：已进入建立流程、占住了端口，正在等 cloudflared 给出链接。可取消。
 	StatusStarting StatusKind = "starting"
 	// StatusRunning：已拿到公网链接，可对外访问。
 	StatusRunning StatusKind = "running"
@@ -43,8 +41,9 @@ type Status struct {
 
 // Running 等便捷构造。
 var (
-	Running = Status{Kind: StatusRunning}
-	Stopped = Status{Kind: StatusStopped}
+	Starting = Status{Kind: StatusStarting}
+	Running  = Status{Kind: StatusRunning}
+	Stopped  = Status{Kind: StatusStopped}
 )
 
 // Failed 构造失败状态。
@@ -112,11 +111,11 @@ type Spawned struct {
 // Provider 是穿透引擎的抽象。
 type Provider interface {
 	// Spawn 为本机端口拉起一条隧道，等待并返回公网链接。
-	// 失败时必须确保子进程已被回收（不变量 5）。
-	Spawn(port uint16) (*Spawned, error)
+	// ctx 取消时放弃等待、返回 ErrCancelled。失败（含取消）时必须确保子进程已被回收（不变量 5）。
+	Spawn(ctx context.Context, port uint16) (*Spawned, error)
 	// SpawnNamed 用运行 Token 拉起一条已在云端配置好转发规则的隧道，
-	// 连上边缘后返回，链接为 https://<hostname>。失败时同样必须回收子进程。
-	SpawnNamed(token, hostname string) (*Spawned, error)
+	// 连上边缘后返回，链接为 https://<hostname>。取消与失败时同样必须回收子进程。
+	SpawnNamed(ctx context.Context, token, hostname string) (*Spawned, error)
 	// CheckEngine 检查引擎是否可用。
 	CheckEngine() EngineStatus
 }
@@ -140,6 +139,8 @@ const (
 	ErrBusy
 	ErrDomainCleanup
 	ErrConnectTimeout
+	ErrCancelled
+	ErrStarting
 )
 
 // Error 是 provider 无关的错误。
@@ -157,8 +158,8 @@ func (e *Error) Error() string {
 	case ErrEngineMissing:
 		return "未找到 cloudflared，请先安装后重试"
 	case ErrPortNotListening:
-		// 探测只连 127.0.0.1，服务若仅绑定其他网卡会误判；文案需诚实说明探测范围。
-		return fmt.Sprintf("端口 %d 上没有检测到服务（仅探测 127.0.0.1）。请先启动本机服务；若服务已在运行，请确认它监听了 127.0.0.1", e.Port)
+		// 探测只连本机回环，服务若仅绑定局域网网卡会误判；文案需诚实说明探测范围。
+		return fmt.Sprintf("端口 %d 上没有检测到服务（已探测 127.0.0.1 与 ::1）。请先启动本机服务；若它只监听了局域网地址，请改为监听 localhost", e.Port)
 	case ErrPortAlreadyMapped:
 		return fmt.Sprintf("端口 %d 已在映射中，可在下方列表中找到它", e.Port)
 	case ErrTunnelNotFound:
@@ -184,6 +185,10 @@ func (e *Error) Error() string {
 		return "这条映射正在绑定或解绑域名，请稍候再试"
 	case ErrDomainCleanup:
 		return "映射已断开，但 Cloudflare 上的隧道或 DNS 记录没删掉（" + e.Detail + "）。记录已保留，稍后再删一次即可"
+	case ErrCancelled:
+		return "已取消建立"
+	case ErrStarting:
+		return fmt.Sprintf("端口 %d 正在建立映射，请等它连上或取消后再试", e.Port)
 	default:
 		return e.Detail
 	}

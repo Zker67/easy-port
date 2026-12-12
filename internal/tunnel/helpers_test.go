@@ -4,6 +4,7 @@ package tunnel
 // 用来代替 cloudflared、充当被强杀的父进程等。不依赖本机装了 node / sleep。
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -43,6 +44,9 @@ func TestMain(m *testing.M) {
 	case "exit-early":
 		fmt.Fprintln(os.Stderr, "ERR failed to start")
 		os.Exit(1)
+	case "slow-engine":
+		// 迟迟不给链接，给测试留出「建立中」的窗口去取消或并发再建
+		time.Sleep(10 * time.Minute)
 	case "job-probe":
 		// 起一个长睡的子进程并绑进 Job，打印其 pid 后挂起，等测试从外部强杀本进程
 		child := helperCommand("sleep")
@@ -78,23 +82,36 @@ func spawnDummy(t *testing.T) *Spawned {
 // fakeProvider 用测试二进制假扮引擎，走与真实 cloudflared 相同的 spawnProgram 路径。
 type fakeProvider struct{ mode, namedMode string }
 
-func (f fakeProvider) Spawn(uint16) (*Spawned, error) {
+func (f fakeProvider) Spawn(ctx context.Context, _ uint16) (*Spawned, error) {
 	mode := f.mode
 	if mode == "" {
 		mode = "fake-engine"
 	}
-	return spawnCmd(helperCommand(mode))
+	return spawnCmd(ctx, helperCommand(mode))
 }
 
 // SpawnNamed 用假引擎走与真实 SpawnNamed 相同的就绪判定；token 照真实方式经环境变量传入。
-func (f fakeProvider) SpawnNamed(token, hostname string) (*Spawned, error) {
+func (f fakeProvider) SpawnNamed(ctx context.Context, token, hostname string) (*Spawned, error) {
 	mode := f.namedMode
 	if mode == "" {
 		mode = "fake-named"
 	}
 	cmd := helperCommand(mode)
 	cmd.Env = append(cmd.Env, "TUNNEL_TOKEN="+token)
-	return spawnNamedCmd(cmd, hostname)
+	return spawnNamedCmd(ctx, cmd, hostname)
+}
+
+// insertRunning 直接登记一条运行中的隧道，不经建立流程。
+// 给只关心「已经在运行」之后行为（崩溃、断开、定时、归档）的测试用。
+func insertRunning(r *Registry, t Tunnel, sp *Spawned) Tunnel {
+	p := &process{cmd: sp.Cmd, metricsPort: sp.MetricsPort}
+	r.mu.Lock()
+	r.totalCreated++
+	r.entries[t.ID] = &entry{tunnel: t, proc: p}
+	r.mu.Unlock()
+	r.watch(t.ID, p)
+	r.persist()
+	return t
 }
 
 func (fakeProvider) CheckEngine() EngineStatus { return EngineStatus{Engine: "fake"} }

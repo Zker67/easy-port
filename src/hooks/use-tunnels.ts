@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useInvalidateRecords } from "@/hooks/use-cloudflare";
-import { tunnelApi, webApi } from "@/lib/tunnel-api";
+import { tunnelApi, webApi, type Tunnel } from "@/lib/tunnel-api";
 
 const KEYS = {
   engine: ["engine"] as const,
@@ -24,11 +24,17 @@ export function useEngineStatus() {
   });
 }
 
+/** 有建立中的条目时的轮询间隔：链接通常几秒内就到，3 秒一轮会让人干等 */
+const STARTING_POLL_MS = 500;
+
 export function useTunnels() {
   return useQuery({
     queryKey: KEYS.tunnels,
     queryFn: tunnelApi.list,
-    refetchInterval: 3000,
+    refetchInterval: (query) =>
+      query.state.data?.some((t) => t.status.kind === "starting")
+        ? STARTING_POLL_MS
+        : 3000,
   });
 }
 
@@ -75,9 +81,9 @@ export function useUrlTimeoutSecs() {
 /**
  * 建立隧道期间的递进等待文案。
  *
- * 存在原因：cloudflared 最长可能等 30 秒，期间界面上只有一个转圈，
- * 用户的合理判断是「卡死了」而不是「在等」。这里纯前端计时，
- * 不改建立流程，也不需要 Go 侧回报进度。
+ * 存在原因：cloudflared 最长可能等 30 秒，期间建立中的卡片若只写「启动中」，
+ * 用户的合理判断是「卡死了」而不是「在等」。这里纯前端计时（从卡片进入建立中算起），
+ * 不需要 Go 侧回报进度。
  */
 export function useWaitingHint(active: boolean, timeoutSecs: number): string | null {
   const [elapsed, setElapsed] = useState(0);
@@ -112,7 +118,17 @@ function useInvalidate() {
   }, [qc]);
 }
 
+/**
+ * 桌面端发起、还没出结果的建立（条目 id）。
+ *
+ * Create 校验通过就返回建立中的条目，链接要靠列表轮询看到；这里记下哪些是本窗口发起的，
+ * 结果出来时只为它们弹提示——启动时的自动重连、Web 控制台开的映射各有各的提示，不重复。
+ * 只用于决定弹不弹提示，不参与渲染，所以放模块级集合而不是状态。
+ */
+const pendingStarts = new Set<string>();
+
 export function useCreateTunnel() {
+  const qc = useQueryClient();
   const invalidate = useInvalidate();
   return useMutation({
     mutationFn: ({
@@ -124,14 +140,40 @@ export function useCreateTunnel() {
       label?: string;
       expireMinutes?: number;
     }) => tunnelApi.create(port, label, expireMinutes),
+    // 返回的是建立中的条目：先写进列表缓存，卡片立刻出现，不等下一轮轮询。
+    // 先写缓存再登记：跟进时列表里已有它（建立中），不会把还没刷新的旧列表当成「已删除」而漏掉提示
     onSuccess: (tunnel) => {
+      qc.setQueryData<Tunnel[]>(KEYS.tunnels, (old = []) =>
+        old.some((t) => t.id === tunnel.id)
+          ? old.map((t) => (t.id === tunnel.id ? tunnel : t))
+          : [tunnel, ...old],
+      );
+      pendingStarts.add(tunnel.id);
       invalidate();
-      toast.success(`端口 ${tunnel.port} 已映射`, {
-        description: tunnel.publicUrl ?? undefined,
-      });
     },
     onError: (err: string) => toast.error(String(err)),
   });
+}
+
+/**
+ * 跟进本窗口发起的建立：转为运行中时提示已映射并附上链接，失败时提示原因。
+ * 被取消或被删除的是用户自己的操作，不再提示。挂在 App 上，切页不影响。
+ */
+export function useStartOutcomes(tunnels: Tunnel[]) {
+  useEffect(() => {
+    for (const id of pendingStarts) {
+      const t = tunnels.find((x) => x.id === id);
+      if (t?.status.kind === "starting") continue;
+      pendingStarts.delete(id);
+      if (t?.status.kind === "running") {
+        toast.success(`端口 ${t.port} 已映射`, {
+          description: t.publicUrl ?? undefined,
+        });
+      } else if (t?.status.kind === "failed") {
+        toast.error(`端口 ${t.port} 映射失败：${t.status.message}`);
+      }
+    }
+  }, [tunnels]);
 }
 
 export function useSetExpiry() {
@@ -187,14 +229,20 @@ export function useCountdown(expiresAt: string | null): string | null {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-/** 带上 port 只为让提示语能分辨是哪一条，command 签名未变 */
+/**
+ * 带上 port 只为让提示语能分辨是哪一条，command 签名未变。
+ * 建立中的条目调 stop 就是取消建立，`cancel` 只改提示语。
+ */
 export function useStopTunnel() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: ({ id }: { id: string; port: number }) => tunnelApi.stop(id),
-    onSuccess: (_data, { port }) => {
+    mutationFn: ({ id }: { id: string; port: number; cancel?: boolean }) =>
+      tunnelApi.stop(id),
+    onSuccess: (_data, { port, cancel }) => {
       invalidate();
-      toast.success(`端口 ${port} 的映射已断开`);
+      toast.success(
+        cancel ? `已取消建立端口 ${port} 的映射` : `端口 ${port} 的映射已断开`,
+      );
     },
     onError: (err: string) => toast.error(String(err)),
   });

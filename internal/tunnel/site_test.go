@@ -73,6 +73,52 @@ func Test探测本机网页能拿到标题与图标(t *testing.T) {
 	}
 }
 
+// Node 的 listen("localhost") 在 Windows 上只绑 ::1（Vite 默认配置就是这样）：
+// 起一个只监听 [::1] 的真实服务，端口检查、站点探测和建立流程都要认得它。
+func Test只监听IPv6回环的服务也能识别(t *testing.T) {
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("本机没有 IPv6 回环：%v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write([]byte(`<title>Vite App</title>`))
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+
+	if got := loopbackHost(port); got != "::1" {
+		t.Fatalf("应认出服务在 ::1 上，得到 %q", got)
+	}
+	if site := ProbeSite(port); site == nil || site.Title == nil || *site.Title != "Vite App" {
+		t.Fatalf("应能读到网页标题：%+v", site)
+	}
+
+	r := newTestRegistry(t, t.TempDir())
+	r.isListening = isPortListening // 用真实的端口检查
+	defer r.ShutdownAll()
+	if _, err := r.Create(port, nil, nil); err != nil {
+		t.Fatalf("只监听 ::1 的端口应能建立映射：%v", err)
+	}
+}
+
+func Test没有服务的端口两个回环地址都连不上(t *testing.T) {
+	// 先占一个端口再放掉，得到一个确定没人监听的端口
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	ln.Close()
+	if got := loopbackHost(port); got != "" {
+		t.Fatalf("没有服务时应返回空串，得到 %q", got)
+	}
+	if ProbeSite(port) != nil {
+		t.Fatal("没有服务时探测应返回 nil")
+	}
+}
+
 func Test非网页服务探测返回空(t *testing.T) {
 	port := serveLocal(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -30,3 +30,12 @@ export const getTheme = () => call(System.theme()) as Promise<ThemeSource>;
 
 /** 切换外观；页面经 prefers-color-scheme 跟随，见 index.html */
 export const setTheme = (theme: ThemeSource) => call(System.setTheme(theme));
+
+/** 关闭主窗口时：缩到托盘（映射继续运行）/ 退出 */
+export type CloseAction = "tray" | "quit";
+
+/** 当前的关闭行为，未设置过时为退出 */
+export const getCloseAction = () => call(System.closeAction()) as Promise<CloseAction>;
+
+/** 设置关闭行为，下次关窗即生效 */
+export const setCloseAction = (action: CloseAction) => call(System.setCloseAction(action));

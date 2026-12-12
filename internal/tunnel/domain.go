@@ -7,6 +7,7 @@ package tunnel
 // 绑定、解绑、删除映射、清空历史四条路径。
 
 import (
+	"context"
 	"errors"
 
 	"github.com/Zker67/easy-port/internal/store"
@@ -105,10 +106,10 @@ func (r *Registry) BoundZoneIDs() []string {
 	return out
 }
 
-// spawn 按条目是否绑定域名选择隧道形态。
-func (r *Registry) spawn(port uint16, d *store.Domain) (*Spawned, error) {
+// spawn 按条目是否绑定域名选择隧道形态。ctx 取消时放弃等待（见 Provider）。
+func (r *Registry) spawn(ctx context.Context, port uint16, d *store.Domain) (*Spawned, error) {
 	if d == nil {
-		return r.provider.Spawn(port)
+		return r.provider.Spawn(ctx, port)
 	}
 	ds, err := r.domainsReady()
 	if err != nil {
@@ -118,7 +119,7 @@ func (r *Registry) spawn(port uint16, d *store.Domain) (*Spawned, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r.provider.SpawnNamed(token, d.Hostname)
+	return r.provider.SpawnNamed(ctx, token, d.Hostname)
 }
 
 // get 返回条目快照；不存在时返回零值。
@@ -154,6 +155,10 @@ func (r *Registry) BindDomain(id, zoneID, sub string) (Tunnel, error) {
 	case e.busy:
 		r.mu.Unlock()
 		return Tunnel{}, newErr(ErrBusy)
+	case e.attempt != nil:
+		// 正在拉起的进程用的是旧形态，此时改绑会让云端配置与进程对不上
+		r.mu.Unlock()
+		return Tunnel{}, &Error{Kind: ErrStarting, Port: e.tunnel.Port}
 	}
 	e.busy = true
 	port, label := e.tunnel.Port, e.tunnel.Label
@@ -201,6 +206,9 @@ func (r *Registry) UnbindDomain(id string) (Tunnel, error) {
 	case e.busy:
 		r.mu.Unlock()
 		return Tunnel{}, newErr(ErrBusy)
+	case e.attempt != nil:
+		r.mu.Unlock()
+		return Tunnel{}, &Error{Kind: ErrStarting, Port: e.tunnel.Port}
 	}
 	e.busy = true
 	d := *e.domain
@@ -229,7 +237,9 @@ func (r *Registry) UnbindDomain(id string) (Tunnel, error) {
 	t, err := r.Establish(port, label, id)
 	if err != nil {
 		msg := "已解绑，但改回随机链接失败：" + err.Error()
-		r.MarkFailed(id, msg)
+		if !superseded(err) {
+			r.MarkFailed(id, msg)
+		}
 		return r.get(id), errors.New(msg)
 	}
 	return t, nil
@@ -241,7 +251,9 @@ func (r *Registry) reconnect(id string, port uint16, label *string, prefix strin
 	t, err := r.Establish(port, label, id)
 	if err != nil {
 		msg := prefix + err.Error()
-		r.MarkFailed(id, msg)
+		if !superseded(err) {
+			r.MarkFailed(id, msg)
+		}
 		return r.get(id), errors.New(msg)
 	}
 	return t, nil
@@ -259,8 +271,9 @@ func (r *Registry) releaseDomain(d store.Domain) error {
 	return nil
 }
 
-// stopLocked 停掉条目的进程并置为已断开，调用方持有 r.mu。
+// stopLocked 停掉条目的进程（建立中的就取消建立）并置为已断开，调用方持有 r.mu。
 func stopLocked(e *entry) {
+	e.abortStart()
 	if e.proc != nil {
 		e.proc.kill()
 		e.proc = nil

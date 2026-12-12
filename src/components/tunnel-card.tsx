@@ -13,6 +13,7 @@ import {
   Star,
   Timer,
   Trash2,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -39,6 +40,8 @@ import {
   useSetFavorite,
   useSetExpiry,
   useStopTunnel,
+  useUrlTimeoutSecs,
+  useWaitingHint,
 } from "@/hooks/use-tunnels";
 import {
   isActive,
@@ -108,6 +111,9 @@ export function TunnelCard({
   const isHistory = variant === "history";
   const meta = statusMeta(tunnel.status);
   const active = isActive(tunnel.status);
+  // 建立中：占住了端口、还没拿到链接。此时能做的只有等或取消
+  const starting = tunnel.status.kind === "starting";
+  const waitingHint = useWaitingHint(starting, useUrlTimeoutSecs());
   const urlRef = useRef<HTMLParagraphElement>(null);
   const countdown = useCountdown(active ? tunnel.expiresAt : null);
   // 自有域名重连后链接不变；随机链接断开即作废。多处提示文案据此区分
@@ -251,16 +257,9 @@ export function TunnelCard({
                 </Badge>
               </Hint>
             )}
-            {(tunnel.status.kind === "starting" ||
-              tunnel.status.kind === "failed") && (
-              <span
-                className={cn(
-                  "truncate text-xs",
-                  tunnel.status.kind === "failed"
-                    ? "text-destructive"
-                    : "text-muted-foreground",
-                )}
-              >
+            {/* 建立中的进度写在下面的链接行，这里只写出错原因 */}
+            {tunnel.status.kind === "failed" && (
+              <span className="truncate text-xs text-destructive">
                 {meta.text}
               </span>
             )}
@@ -312,6 +311,15 @@ export function TunnelCard({
                     {tunnel.publicUrl}
                   </button>
                 </Hint>
+              </p>
+            ) : starting ? (
+              // 递进的等待文案：最长要等 30 秒，只写「启动中」会让人以为卡死了
+              <p
+                className="min-w-0 truncate text-muted-foreground"
+                role="status"
+                aria-live="polite"
+              >
+                {waitingHint}
               </p>
             ) : (
               <p className="min-w-0 truncate font-mono text-muted-foreground/60">
@@ -427,8 +435,9 @@ export function TunnelCard({
               </Hint>
             )}
 
-            {/* 断开：二次确认避免误点，因为链接会立即失效且无法恢复为同一条 */}
-            {!isHistory && active && (
+            {/* 断开：二次确认避免误点，因为链接会立即失效且无法恢复为同一条。
+                建立中还没有链接可失效，用常驻的「取消」代替 */}
+            {!isHistory && tunnel.status.kind === "running" && (
               <Hint
                 label={
                   confirmingStop
@@ -566,6 +575,23 @@ export function TunnelCard({
                 className={cn(!autoStart && REVEAL)}
               >
                 <Repeat className={cn(autoStart && "text-foreground")} />
+              </Button>
+            </Hint>
+          )}
+
+          {/* 建立中唯一能做的事是取消，常驻；不用二次确认——还没有链接，取消不会让谁断线 */}
+          {starting && !isHistory && (
+            <Hint label="不再等待，取消建立这条映射">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  stop.mutate({ id: tunnel.id, port: tunnel.port, cancel: true })
+                }
+                disabled={stop.isPending}
+              >
+                <X />
+                取消
               </Button>
             </Hint>
           )}

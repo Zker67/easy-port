@@ -30,7 +30,12 @@ Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口�
    它会接着跑 `scripts/pack-engine.mjs` 压成 `.zst`，`bun run dev` / `bun run build` 也会先跑一次（已是最新则跳过）。
 5. **进程不可泄漏**：任何创建子进程的路径都必须有对应的清理路径，包括应用崩溃与强制退出场景。
    正常退出（含关闭最后一个窗口、注销关机）走 `mygo.App.OnBeforeQuit` → `Registry.ShutdownAll()` + `web.Service.Shutdown()`；
-   因此**不要注册 `OnWindowAllClosed`**——注册了关窗就不再退出，也就不再走这条清理路径，加托盘时必须同时处理。
+   因此**不要注册 `OnWindowAllClosed`**——注册了关窗就不再退出，也就不再走这条清理路径。
+   托盘（`tray.go`，2026-12-12）的「关闭窗口时：缩到托盘」靠主窗口 `OnClose` 里 `PreventDefault` + `Hide` 实现，
+   `OnBeforeQuit` 先置 `quitting` 让退出引起的关闭放行；托盘菜单「退出」走 `mygo.App.Quit()`，同样先经 `OnBeforeQuit` 清理。
+   **建立中（`starting`）也要能回收**：`Provider.Spawn` 带 `context`，断开、删除、标失败、退出都经 `stopLocked` / `abortStart` 取消，
+   `Registry.complete` 发现这次建立已作废就回收刚拉起的进程。同一端口的「检查空闲」与「占位」必须在同一把锁里（`Registry.begin`），
+   否则多个入口并发建立会起多个 cloudflared，被顶掉的那个成为界面上看不见、链接仍能公网访问的孤儿。
    **强杀（任务管理器、`taskkill /F`、崩溃）不会执行任何 Go 代码**——退出钩子与 defer 都不会运行。
    Windows 下靠 `internal/tunnel/job_windows.go` 的 Job Object（`KILL_ON_JOB_CLOSE`）由内核兜底，
    所有子进程必须经 `tunnel.Cloudflared.Spawn`（`spawnCmd`）加入该作业对象。
@@ -47,7 +52,8 @@ Easy Port 是一个 MyGo（Go + WebView）桌面应用，把本机任意端口�
    贴靠布局、顶边缩放与阴影都由系统负责。`components/titlebar.tsx` 只画内容：
    整条标题栏是拖拽区（`index.css` 的 `.app-titlebar` 里 `--app-region: drag`），
    右侧必须留出 `--mygo-titlebar-inset-right`，否则内容会被系统按钮盖住。不要再自绘窗口按钮。
-9. **站点探测只走本机回环**：`tunnel/site.rs` 抓标题与图标时只请求 `http://127.0.0.1:<port>`，**不得改成请求公网隧道 URL**。走公网会把流量绕经 Cloudflare、暴露链接到额外的日志面，且目标不是网页时毫无意义。探测失败一律返回 `None`，不阻断建立隧道。
+9. **站点探测只走本机回环**：`internal/tunnel/site.go` 抓标题与图标时只请求本机回环（`http://127.0.0.1:<port>` 或 `http://[::1]:<port>`，见 `loopbackHost`），**不得改成请求公网隧道 URL**。
+   两个地址都要试：Node 的 `listen("localhost")` 在 Windows 上只绑 `::1`（Vite 默认配置），只连 `127.0.0.1` 会误判「没有服务」（2026-12-12 经用户确认改写）。走公网会把流量绕经 Cloudflare、暴露链接到额外的日志面，且目标不是网页时毫无意义。探测失败一律返回 `None`，不阻断建立隧道。
 10. **站点信息落盘但每次启动校验**（2026-09-10 经用户要求，取代原「site 不落盘」决策）：`site` 存入 `state.json` 使列表启动即有名字可认；启动后 `spawn_site_refresh` 重新探测，**不一致才覆盖**，**探测失败保留旧值**。不要因为 `publicUrl` 不落盘就把 `site` 一并当成运行态清掉——旧链接是死链（有害），旧标题只是过时（仍可辨认）。
 11. **Web 控制台暴露的是应用自己的控制面**，风险高于普通映射：拿到 URL 与 token 的人能在本机开关任意端口的公网映射。因此 —— token 必须是 CSPRNG 生成且只存 Argon2id 哈希、校验走常数时间、限速必须有不依赖请求头的全局兜底（`CF-Connecting-IP` 可伪造）、失败响应不区分原因、Web 端只能开关**已有**映射且**不能改控制台自身配置**。完整清单见 `plans/2026-09-10-web-console/02-security.md`，**删改其中任何一条前先读那份文档**。
 12. **更新包必须签名，私钥不进仓库**（2026-12-07 照搬 vibe-atlas 的自动更新）：程序只接受 `mygo.config.ts` 中 `updates.publicKey` 能验证的更新包。

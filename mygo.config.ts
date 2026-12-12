@@ -16,8 +16,9 @@ export default defineConfig({
     // 不做增量包：Release 只放安装版、便携版和自动更新的两个文件（scripts/release.sh）
     deltas: 0,
   },
-  // 图标只用于生成程序与安装包图标，运行时用不到，不复制到程序旁边（单文件即可运行）
-  resourcesExclude: ["icon.png"],
+  // 图标只用于生成程序与安装包图标，运行时用不到；托盘图标已 go:embed 进主程序（tray.go）。
+  // 两者都不复制到程序旁边（单文件即可运行）
+  resourcesExclude: ["icon.png", "tray.png"],
   // `mygo dev` 跑 devCommand 并加载 devUrl；`mygo build` 跑 buildCommand，
   // 再把 frontendDist 编进程序。buildCommand 同时产出 dist-web/（Web 控制台）。
   devUrl: "http://localhost:1420",

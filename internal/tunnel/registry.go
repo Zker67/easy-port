@@ -11,13 +11,12 @@ package tunnel
 // 因此不需要「存 pid 再发系统信号」的绕法。
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"log"
-	"net"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,6 +83,28 @@ type entry struct {
 	// busy：正在绑定 / 解绑 / 删除云端资源。期间不允许再建立、删除或改绑，
 	// 否则网络调用回来时条目可能已面目全非。
 	busy bool
+	// attempt 是进行中的建立，只在 starting 期间非 nil。
+	// 停止、删除、标失败、退出都经 abortStart 取消它；complete 回来发现条目上的
+	// attempt 已不是自己，就知道这次建立作废了，自己回收刚拉起的进程。
+	attempt *attempt
+}
+
+// attempt 是一次建立：begin 放下占位时创建，complete 收尾时清掉。
+// 指针本身就是身份——条目被复用、重新建立后，旧的 attempt 不会被误认。
+type attempt struct {
+	id     string
+	port   uint16
+	domain *store.Domain
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// abortStart 取消进行中的建立（若有）。调用方持有 r.mu。
+func (e *entry) abortStart() {
+	if e.attempt != nil {
+		e.attempt.cancel()
+		e.attempt = nil
+	}
 }
 
 // cancelExpiry 作废定时器。stop、remove、崩溃、复用条目四条路径都必须调用。
@@ -177,14 +198,8 @@ func nowText() string { return time.Now().UTC().Format(timeLayout) }
 // isPortListening 探测本机端口是否有服务在监听。
 //
 // 只做提示性校验：连不上时给出更准确的错误，避免用户拿到一条打不开的链接。
-func isPortListening(port uint16) bool {
-	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))), 300*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	c.Close()
-	return true
-}
+// 127.0.0.1 与 ::1 都算（见 loopbackHost）。
+func isPortListening(port uint16) bool { return loopbackHost(port) != "" }
 
 // snapshotLocked 生成落盘快照。只取可持久化字段，链接与运行态一律不落盘。
 func (r *Registry) snapshotLocked() store.State {
@@ -231,18 +246,6 @@ func (r *Registry) persist() {
 		// 保存失败不影响当前会话可用性，只记录。
 		log.Printf("[easy-port] 保存配置失败：%v", err)
 	}
-}
-
-// IsPortMapped 报告端口是否已有活跃隧道。
-func (r *Registry) IsPortMapped(port uint16) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, e := range r.entries {
-		if e.tunnel.Port == port && e.tunnel.Status.Active() {
-			return true
-		}
-	}
-	return false
 }
 
 // FindByPort 返回该端口已有记录（含已断开）的 id，没有则为空串。
@@ -304,48 +307,20 @@ func (r *Registry) FindPortByID(id string) (port uint16, label *string, ok bool)
 	return e.tunnel.Port, e.tunnel.Label, true
 }
 
-// Establish 是建立隧道的共用路径：校验 → spawn → 登记。
+// Establish 是建立隧道的共用路径：校验并占位（begin）→ 拉起并登记（complete），阻塞到结果出来。
 //
 // existingID 非空时复用既有条目（自动重连场景），避免同端口出现两行记录。
-// Web 控制台的「开启已有映射」也走这里——两条建立路径迟早会漂移，
-// 而漏掉的很可能正是端口监听这类校验。
+// Web 控制台的「开启已有映射」、启动时自动重连、域名重连都走这里——几条建立路径迟早会漂移，
+// 而漏掉的很可能正是端口监听、同端口互斥这类校验。
 func (r *Registry) Establish(port uint16, label *string, existingID string) (Tunnel, error) {
-	if r.IsPortMapped(port) {
-		return Tunnel{}, &Error{Kind: ErrPortAlreadyMapped, Port: port}
-	}
-	if !r.isListening(port) {
-		return Tunnel{}, &Error{Kind: ErrPortNotListening, Port: port}
-	}
-	// 复用的条目若绑定了自有域名，就用它重连（链接不变）
-	r.mu.Lock()
-	var domain *store.Domain
-	if e, ok := r.entries[existingID]; ok {
-		if e.busy {
-			r.mu.Unlock()
-			return Tunnel{}, newErr(ErrBusy)
-		}
-		domain = e.domain
-	}
-	r.mu.Unlock()
-	sp, err := r.spawn(port, domain)
+	a, err := r.begin(port, label, existingID)
 	if err != nil {
 		return Tunnel{}, err
 	}
-	u := sp.PublicURL
-	t := Tunnel{
-		ID:        newID(),
-		Port:      port,
-		Label:     label,
-		PublicURL: &u,
-		Status:    Running,
-		CreatedAt: nowText(),
-		// 复用已有条目时，Insert 会用旧条目的标签覆盖这里的空值
-		Tags: []string{},
-	}
-	return r.Insert(t, sp, existingID), nil
+	return r.complete(a)
 }
 
-// Create 为指定本机端口创建一条公网映射。
+// Create 为指定本机端口创建一条公网映射，阻塞到建立完成。
 //
 // 该端口若已有历史记录（已断开），复用它而不是新增一行。
 // expireMinutes 非 nil 且大于 0 时同时设定定时关闭；设定失败不回滚隧道。
@@ -354,52 +329,176 @@ func (r *Registry) Create(port uint16, label *string, expireMinutes *uint32) (Tu
 	if err != nil {
 		return Tunnel{}, err
 	}
-	if expireMinutes != nil && *expireMinutes > 0 {
-		deadline, err := r.SetExpiry(t.ID, expireMinutes)
-		if err != nil {
-			log.Printf("[easy-port] 设定定时关闭失败：%v", err)
-		} else {
-			t.ExpiresAt = deadline
-		}
+	if deadline := r.applyExpiry(t.ID, expireMinutes); deadline != nil {
+		t.ExpiresAt = deadline
 	}
 	return t, nil
 }
 
-// Insert 登记一条已成功建立的隧道，并启动进程监视。
+// CreateInBackground 与 Create 相同，但校验并占位后立即返回建立中的条目，cloudflared 在后台拉起。
 //
-// existingID 非空且存在时原地复用该条目（保留其 auto_start、收藏、标签与列表位置）。
-func (r *Registry) Insert(t Tunnel, sp *Spawned, existingID string) Tunnel {
-	p := &process{cmd: sp.Cmd, metricsPort: sp.MetricsPort}
+// 桌面端的「映射」按钮用它：条目马上出现在列表里，等待期间可以取消（Stop）。
+// 后台建立失败时原因写在条目的失败态上；被取消时由取消方写好状态。
+func (r *Registry) CreateInBackground(port uint16, label *string, expireMinutes *uint32) (Tunnel, error) {
+	a, err := r.begin(port, label, r.FindByPort(port))
+	if err != nil {
+		return Tunnel{}, err
+	}
+	go func() {
+		if t, err := r.complete(a); err == nil {
+			r.applyExpiry(t.ID, expireMinutes)
+		}
+	}()
+	return r.get(a.id), nil
+}
+
+// applyExpiry 在建立成功后设定定时关闭，返回到期时刻；没要求或设定失败时返回 nil，不回滚隧道。
+func (r *Registry) applyExpiry(id string, minutes *uint32) *string {
+	if minutes == nil || *minutes == 0 {
+		return nil
+	}
+	deadline, err := r.SetExpiry(id, minutes)
+	if err != nil {
+		log.Printf("[easy-port] 设定定时关闭失败：%v", err)
+		return nil
+	}
+	return deadline
+}
+
+// begin 校验并占位：同一把锁里确认端口没有在建立或运行，并把条目置为 starting。
+//
+// 「检查」和「占位」必须在同一把锁里完成：以前是先查端口、等 cloudflared 拿到链接后才登记，
+// 两个入口同时建立同一端口时都能通过检查，起两个 cloudflared，后登记的把前一个顶掉，
+// 前一个就成了界面上看不见、断不掉、链接却仍能公网访问的孤儿进程。
+func (r *Registry) begin(port uint16, label *string, existingID string) (*attempt, error) {
+	if err := r.checkPortFree(port); err != nil {
+		return nil, err
+	}
+	// 端口探测要几百毫秒，放在锁外；真正的互斥由下面锁内的再次检查保证。
+	if !r.isListening(port) {
+		return nil, &Error{Kind: ErrPortNotListening, Port: port}
+	}
 
 	r.mu.Lock()
-	r.totalCreated++
-	if old, ok := r.entries[existingID]; ok && existingID != "" {
-		// 复用旧条目：沿用其 id、创建时间与自动重连设置。
-		t.ID = existingID
-		t.CreatedAt = old.tunnel.CreatedAt
-		// 重新建立即视为「恢复到映射页」，必须取消归档，
-		// 否则从历史恢复的映射会跑起来却看不见。
-		t.Archived = false
-		// 收藏、标签是用户意图，重连不该把它清掉。
-		t.Favorite = old.tunnel.Favorite
-		t.Tags = old.tunnel.Tags
-		// 先顶上旧的站点信息，避免重连瞬间标题闪没；随后的探测不一致时会覆盖它。
-		t.Site = old.tunnel.Site
-		t.Hostname = hostOf(old.domain)
-		// 复用条目时旧定时器必须作废，否则会在到点时误杀这条新隧道。
-		old.cancelExpiry()
-		old.tunnel = t
-		old.proc = p
+	if err := r.portFreeLocked(port); err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &attempt{port: port, ctx: ctx, cancel: cancel}
+	if e, ok := r.entries[existingID]; ok && existingID != "" {
+		if e.busy {
+			r.mu.Unlock()
+			cancel()
+			return nil, newErr(ErrBusy)
+		}
+		// 复用旧条目：沿用其 id、创建时间、收藏、标签与自动重连设置——那些是用户意图，重连不该清掉。
+		// 站点信息也先顶着，避免重连瞬间标题闪没；随后的探测不一致时会覆盖它。
+		// 旧定时器必须作废，否则会在到点时误杀这条新隧道。
+		e.cancelExpiry()
+		e.tunnel.Label = label
+		e.tunnel.Status = Starting
+		e.tunnel.PublicURL = nil
+		// 重新建立即视为「恢复到映射页」，必须取消归档，否则从历史恢复的映射会跑起来却看不见。
+		e.tunnel.Archived = false
+		// 绑定了自有域名的用它重连（链接不变）
+		e.tunnel.Hostname = hostOf(e.domain)
+		e.attempt = a
+		a.id, a.domain = existingID, e.domain
 	} else {
-		r.entries[t.ID] = &entry{tunnel: t, proc: p}
+		t := Tunnel{
+			ID:        newID(),
+			Port:      port,
+			Label:     label,
+			Status:    Starting,
+			CreatedAt: nowText(),
+			Tags:      []string{},
+		}
+		r.entries[t.ID] = &entry{tunnel: t, attempt: a}
+		a.id = t.ID
 	}
 	r.mu.Unlock()
 
-	r.watch(t.ID, p)
-	// 站点信息异步探测，不拖慢建立流程。
-	r.SpawnSiteProbe(t.ID, t.Port)
+	// 站点信息只读本机端口，等 cloudflared 的同时就去取，建立中的卡片也能认出是哪个服务。
+	r.SpawnSiteProbe(a.id, port)
 	r.persist()
-	return t
+	return a, nil
+}
+
+// checkPortFree 是 begin 的锁外预检：端口已在建立或运行时，先于端口探测报出更贴切的原因。
+func (r *Registry) checkPortFree(port uint16) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.portFreeLocked(port)
+}
+
+// portFreeLocked 报告端口能否开始建立，调用方持有 r.mu。
+func (r *Registry) portFreeLocked(port uint16) error {
+	for _, e := range r.entries {
+		if e.tunnel.Port != port {
+			continue
+		}
+		switch e.tunnel.Status.Kind {
+		case StatusStarting:
+			return &Error{Kind: ErrStarting, Port: port}
+		case StatusRunning:
+			return &Error{Kind: ErrPortAlreadyMapped, Port: port}
+		}
+	}
+	return nil
+}
+
+// complete 拉起 cloudflared 并把占位转为运行中，阻塞到结果出来。
+//
+// 回来时先核对条目上的 attempt 仍是自己：建立期间被断开、删除、标失败或应用退出，
+// 这次结果就作废——刚拉起的进程立刻回收（不变量 5），条目状态以取消方写的为准。
+func (r *Registry) complete(a *attempt) (Tunnel, error) {
+	// 到这里子进程要么已登记、要么已回收，释放 context 不会影响它
+	defer a.cancel()
+	sp, err := r.spawn(a.ctx, a.port, a.domain)
+
+	r.mu.Lock()
+	e, ok := r.entries[a.id]
+	if !ok || e.attempt != a {
+		r.mu.Unlock()
+		if err == nil {
+			sp.Cmd.Process.Kill()
+			sp.Cmd.Wait()
+		}
+		return Tunnel{}, newErr(ErrCancelled)
+	}
+	e.attempt = nil
+	if err != nil {
+		// 占位转为失败态并写明原因，卡片上能看到、能一键重试，而不是静默消失
+		e.tunnel.Status = Failed(err.Error())
+		// 等待期间可能设了定时关闭，进程没起来，定时器也就没有意义
+		e.cancelExpiry()
+		r.mu.Unlock()
+		return Tunnel{}, err
+	}
+	p := &process{cmd: sp.Cmd, metricsPort: sp.MetricsPort}
+	u := sp.PublicURL
+	e.proc = p
+	e.tunnel.PublicURL = &u
+	e.tunnel.Status = Running
+	r.totalCreated++
+	t := e.tunnel
+	t.Tags = append([]string{}, t.Tags...)
+	r.mu.Unlock()
+
+	r.watch(a.id, p)
+	r.persist()
+	return t, nil
+}
+
+// superseded 报告建立失败是否因为别的路径已经接手：被取消，或同一端口已在建立 / 运行。
+// 这类失败不能再把条目标成失败态——那会盖掉、甚至取消别人正在做的事。
+func superseded(err error) bool {
+	switch KindOf(err) {
+	case ErrCancelled, ErrStarting, ErrPortAlreadyMapped:
+		return true
+	}
+	return false
 }
 
 // watch 监视子进程退出。非预期退出时把条目标为失败态，避免 UI 上留下「运行中」的死链。
@@ -426,7 +525,7 @@ func (r *Registry) watch(id string, p *process) {
 	}()
 }
 
-// Stop 停止指定隧道并杀掉其子进程。
+// Stop 停止指定隧道并杀掉其子进程；建立中的就取消建立。
 func (r *Registry) Stop(id string) error {
 	r.mu.Lock()
 	e, ok := r.entries[id]
@@ -434,14 +533,8 @@ func (r *Registry) Stop(id string) error {
 		r.mu.Unlock()
 		return newErr(ErrTunnelNotFound)
 	}
-	if e.proc != nil {
-		e.proc.kill()
-		e.proc = nil
-	}
 	// 定时器已无意义（可能就是它触发的本次 stop，作废自身是安全的）。
-	e.cancelExpiry()
-	e.tunnel.Status = Stopped
-	e.tunnel.PublicURL = nil
+	stopLocked(e)
 	r.mu.Unlock()
 	r.persist()
 	return nil
@@ -478,6 +571,7 @@ func (r *Registry) Remove(id string) error {
 		return err
 	}
 	delete(r.entries, id)
+	e.abortStart()
 	if e.proc != nil {
 		e.proc.kill()
 		e.proc = nil
@@ -552,6 +646,11 @@ func (r *Registry) Restore() []RestoreOutcome {
 	// 串行重建：并发拉起多个 cloudflared 会同时争抢网络且难以归因失败。
 	for _, t := range r.autoStartTargets() {
 		if _, err := r.Establish(t.port, t.label, t.id); err != nil {
+			// 串行重建要一条条等，轮到这条时用户可能已经手动开了或取消了它：
+			// 那不算自动重连失败，也不能把条目标成失败态。
+			if superseded(err) {
+				continue
+			}
 			msg := err.Error()
 			// 失败的条目留在列表里并标注原因，而不是静默消失。
 			r.MarkFailed(t.id, msg)
@@ -834,6 +933,7 @@ func (r *Registry) MarkFailed(id, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e, ok := r.entries[id]; ok {
+		e.abortStart()
 		e.tunnel.Status = Failed(reason)
 		e.tunnel.PublicURL = nil
 		if e.proc != nil {
@@ -923,12 +1023,6 @@ func (r *Registry) ShutdownAll() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range r.entries {
-		if e.proc != nil {
-			e.proc.kill()
-			e.proc = nil
-		}
-		e.cancelExpiry()
-		e.tunnel.Status = Stopped
-		e.tunnel.PublicURL = nil
+		stopLocked(e)
 	}
 }

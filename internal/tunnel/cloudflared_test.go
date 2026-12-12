@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -125,7 +126,7 @@ func Test超时文案中的秒数与实际超时一致(t *testing.T) {
 // Named Tunnel 不打印链接：以 "Registered tunnel connection" 为就绪信号，链接由主机名拼出；
 // 运行 Token 经环境变量传入，没有它假引擎会直接退出。
 func TestSpawnNamed以连接注册为就绪且Token走环境变量(t *testing.T) {
-	sp, err := fakeProvider{}.SpawnNamed("run-token", "demo.example.com")
+	sp, err := fakeProvider{}.SpawnNamed(context.Background(), "run-token", "demo.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestSpawnNamed以连接注册为就绪且Token走环境变量(t *testing.T)
 		}
 	}
 
-	if _, err := (fakeProvider{}).SpawnNamed("", "demo.example.com"); KindOf(err) != ErrSpawnFailed ||
+	if _, err := (fakeProvider{}).SpawnNamed(context.Background(), "", "demo.example.com"); KindOf(err) != ErrSpawnFailed ||
 		!strings.Contains(err.Error(), "未能连上隧道") {
 		t.Fatalf("没有 Token 时应报连不上：%v", err)
 	}

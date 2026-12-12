@@ -17,9 +17,9 @@ Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册
 | `checkEngine` | - | `EngineStatus` | 检测 cloudflared 是否可用及版本（随包内嵌优先，回退 PATH） |
 | `startupWarning` | - | `string \| null` | 启动时读取配置产生的告警，供提示一次 |
 | `urlTimeoutSecs` | - | `number` | 建立隧道的最长等待秒数，供前端等待提示引用 |
-| `create` | `port`, `label \| null`, `expireMinutes \| null` | `Tunnel` | 建立映射；同端口已有历史记录时复用该条目。给定 `expireMinutes` 时同时设定定时关闭 |
+| `create` | `port`, `label \| null`, `expireMinutes \| null` | `Tunnel` | 建立映射；同端口已有历史记录时复用该条目。**校验通过即返回 `starting` 的条目**，cloudflared 在后台拉起，结果（`running` / `failed`）由 `list` 看到；端口没有服务、已在运行（`已在映射中`）或正在建立时同步报错。给定 `expireMinutes` 时在建立成功后设定定时关闭 |
 | `setExpiry` | `id`, `minutes \| null` | `string \| null` | 设定/取消定时关闭，返回到期时刻；`null`/`0` 表示取消。仅对活跃映射有效 |
-| `stop` | `id` | - | 断开并回收子进程，条目转为 `stopped` |
+| `stop` | `id` | - | 断开并回收子进程，条目转为 `stopped`；对 `starting` 的条目即取消建立 |
 | `remove` | `id` | - | 移除记录（同时回收进程）。绑定了自有域名的先删 Cloudflare 上的隧道与 DNS 记录，删不掉就保留记录（已断开）并报错 |
 | `setAutoStart` | `id`, `enabled` | - | 设置该条是否在下次启动时自动重建 |
 | `restore` | - | `RestoreOutcome[]` | 重建所有标记自动重连的条目 |
@@ -32,8 +32,8 @@ Go 侧服务定义在根目录 `app.go`，由 `mygo.Bind` / `mygo.BindAs` 注册
 | `setArchived` | `id`, `archived` | - | 归档/取消归档单条；活跃映射不允许归档 |
 | `archiveInactive` | - | `number` | 归档所有已断开/失败且未收藏的条目，返回归档条数 |
 | `purgeArchived` | - | `number` | 彻底删除所有已归档记录，返回删除条数。绑定了自有域名的先删云端资源，删不掉的留在历史里并报错 |
-| `bindDomain` | `id`, `zoneId`, `sub` | `Tunnel` | 绑定自有域名 `sub.<域名>`：建远程管理隧道 → 写转发规则 → 建代理 CNAME，失败回滚。`sub` 只能一段；主机名已有任何 DNS 记录时拒绝。运行中的会断开后用新域名重连 |
-| `unbindDomain` | `id` | `Tunnel` | 先停进程，再删 DNS 记录（仅当仍指向本隧道）与隧道；运行中的改回随机链接。删不掉时保留绑定，可重试 |
+| `bindDomain` | `id`, `zoneId`, `sub` | `Tunnel` | 绑定自有域名 `sub.<域名>`：建远程管理隧道 → 写转发规则 → 建代理 CNAME，失败回滚。`sub` 只能一段；主机名已有任何 DNS 记录时拒绝。运行中的会断开后用新域名重连；`starting` 时拒绝 |
+| `unbindDomain` | `id` | `Tunnel` | 先停进程，再删 DNS 记录（仅当仍指向本隧道）与隧道；运行中的改回随机链接。删不掉时保留绑定，可重试；`starting` 时拒绝 |
 | `metrics` | - | `Record<string, TunnelMetrics>` | 各活跃映射的访问统计，键为隧道 id。抓不到的条目缺席而非报错 |
 | `counts` | - | `TunnelCounts` | 活跃数与历史累计数。**不含 Web 控制台**——那个数字的语义是「我暴露了几个自己的服务」 |
 
@@ -75,6 +75,8 @@ Web 控制台调不到这些方法，也不能绑定 / 解绑（不变量 11）�
 | `setOpenAtLogin` | `on` | - | 开启 / 关闭开机自启（当前用户的 Run 项）；开发版拒绝 |
 | `theme` | - | `"system" \| "light" \| "dark"` | 当前外观，未设置过为 `system` |
 | `setTheme` | `theme` | - | 切换外观并落盘（`mygo.Theme.SetSource`）；页面经 `prefers-color-scheme` 跟随 |
+| `closeAction` | - | `"tray" \| "quit"` | 关闭主窗口时的行为，未设置过为 `quit` |
+| `setCloseAction` | `action` | - | `tray`：关窗只隐藏，映射继续运行，托盘图标单击打开、右键菜单退出；`quit`：关窗即退出。存进 `state.json` 的 `prefs`，下次关窗生效 |
 | `openExternal` | `url` | - | 默认浏览器打开链接；只放行 `http` / `https` |
 | `copyText` | `text` | - | 写入剪贴板 |
 
@@ -114,7 +116,7 @@ interface Tunnel {
   id: string;              // 每次运行重新生成，不持久化
   port: number;
   label: string | null;    // 备注，随时可通过 set_label 修改；空串会收敛为 null
-  publicUrl: string | null; // 仅 running 时为非空
+  publicUrl: string | null; // 仅 running 时为非空（starting 是已占住端口、还在等 cloudflared 给链接）
   hostname: string | null;  // 绑定的自有域名；null 为随机链接。断开时也在，重连后链接不变
   status: TunnelStatus;
   createdAt: string;        // RFC 3339；恢复出的条目为 restored-NNNN
@@ -225,7 +227,7 @@ interface EngineStatus {
 
 ### 站点探测
 
-建立隧道成功后 Go 侧起一个 goroutine 探测一次，**只请求 `http://127.0.0.1:<port>`**
+进入建立流程（条目转为 `starting`）时 Go 侧起一个 goroutine 探测一次，**只请求本机回环 `http://127.0.0.1:<port>` 或 `http://[::1]:<port>`**（哪个连得上用哪个，同时有服务时优先 IPv4）
 （见不变量 9），解析 `<title>` 与 favicon 并把图标转成 data URI 写回条目。
 超时 2 秒、HTML 最多读 64 KB、图标最多 128 KB；任一环节失败都返回 `nil`；跳转与页面声明的图标地址只跟随本机回环，指向外部主机的一律跳过，
 不影响隧道本身——被映射的目标本来就不一定是网页。
@@ -289,7 +291,8 @@ Go 侧结构体用 camelCase 的 `json` 标签；状态是 `{ kind, message? }`�
   "prefs": {               // 应用级偏好；缺这一段也能读，各项缺省按默认
     "theme": "dark",                // 外观：system / light / dark，缺省 system
     "updateCheck": "launch",        // 自动检查更新：off / launch / interval，缺省 launch
-    "updateInterval": 24            // 定时检查的间隔小时：1 / 6 / 24，缺省 24
+    "updateInterval": 24,           // 定时检查的间隔小时：1 / 6 / 24，缺省 24
+    "closeAction": "tray"           // 关闭主窗口时：tray（缩到托盘）/ quit（退出），缺省 quit
   },
   "cloudflare": {          // 自有域名的账号配置；缺这一段也能读
     "tokenEnc": "AQAAANCMnd8B…"     // DPAPI（当前 Windows 用户）加密的 API Token，绝不存明文

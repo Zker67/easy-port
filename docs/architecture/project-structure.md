@@ -99,7 +99,8 @@ src-web/                        # Web 远程控制台前端，独立打包为 di
 ├── api.ts                      # fetch 封装，走 cookie 会话
 └── styles.css                  # 手写约 100 行：oklch + 深浅色 + 44px 触控目标
 
-main.go                         # 入口：Bind 服务、建窗口（隐藏标题栏 + 系统按钮）、OnBeforeQuit 清理
+main.go                         # 入口：单实例、Bind 服务、建窗口（隐藏标题栏 + 系统按钮）、OnBeforeQuit 清理
+tray.go                         # 托盘图标与「关闭窗口时」（缩到托盘 = 隐藏窗口，不注册 OnWindowAllClosed，不变量 5）
 app.go                          # 绑定给前端的服务：Tunnels / WebConsole / System，见 docs/api.md
 updates.go                      # 检查更新与自动更新（Updates 服务 + updateChanged 事件），照搬 vibe-atlas
 embed_engine_windows_amd64.go   # //go:embed 内嵌 cloudflared（构建标签 noembed 可关闭，不变量 4）
@@ -108,6 +109,7 @@ embed_web.go                    # //go:embed 内嵌 dist-web/（Web 控制台前
 mygo.config.ts                  # 应用身份、开发与构建命令、绑定输出路径、签名更新（updates）
 CHANGELOG.md                    # 各版本更新说明，mygo build 写进更新清单
 resources/icon.png              # 程序与安装包图标（不随程序复制）
+resources/tray.png              # 托盘图标 32×32，由 icon.png 缩成，go:embed 进主程序（不随程序复制）
 binaries/                       # cloudflared 二进制，不入库，由 fetch 脚本获取
 
 internal/

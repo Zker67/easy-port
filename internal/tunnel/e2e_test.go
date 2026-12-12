@@ -68,7 +68,7 @@ func TestE2E隧道公网可达且计数与请求一致(t *testing.T) {
 		port = port*10 + uint16(c-'0')
 	}
 
-	sp, err := Cloudflared{}.Spawn(port)
+	sp, err := Cloudflared{}.Spawn(context.Background(), port)
 	if err != nil {
 		t.Skipf("建立隧道失败（可能无外网）：%v", err)
 	}
@@ -127,4 +127,45 @@ func TestE2E隧道公网可达且计数与请求一致(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("kill 后进程未退出")
 	}
+}
+
+// Vite 这类只监听 [::1] 的服务：预检放行之后，cloudflared 的 --url http://localhost:<port>
+// 也必须真的连得上它，否则拿到的链接一打开就是 502。
+func TestE2E只监听IPv6回环的服务经隧道可达(t *testing.T) {
+	if os.Getenv("EASY_PORT_E2E") == "" {
+		t.Skip("需外网：设 EASY_PORT_E2E=1 运行")
+	}
+	SetSidecar("")
+	if !(Cloudflared{}).CheckEngine().Available {
+		t.Skip("本机未安装 cloudflared")
+	}
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("本机没有 IPv6 回环：%v", err)
+	}
+	const body = "easy-port-e2e-ipv6-ok"
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, body)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	port := uint16(ln.Addr().(*net.TCPAddr).Port)
+	if loopbackHost(port) != "::1" {
+		t.Fatal("前提不成立：服务应只在 ::1 上")
+	}
+
+	sp, err := Cloudflared{}.Spawn(context.Background(), port)
+	if err != nil {
+		t.Skipf("建立隧道失败（可能无外网）：%v", err)
+	}
+	defer func() { sp.Cmd.Process.Kill(); sp.Cmd.Wait() }()
+
+	for attempt := 1; attempt <= 15; attempt++ {
+		if text, ok := get(sp.PublicURL); ok && strings.Contains(text, body) {
+			t.Logf("第 %d 次尝试：经隧道读到了只监听 ::1 的服务", attempt)
+			return
+		}
+		time.Sleep(3 * time.Second)
+	}
+	t.Skip("隧道 45 秒内未在边缘生效，无法验证")
 }

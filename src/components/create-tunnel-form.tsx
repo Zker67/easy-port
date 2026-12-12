@@ -10,11 +10,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Hint } from "@/components/ui/tooltip";
-import {
-  useCreateTunnel,
-  useUrlTimeoutSecs,
-  useWaitingHint,
-} from "@/hooks/use-tunnels";
+import { useCreateTunnel } from "@/hooks/use-tunnels";
 import { cn } from "@/lib/utils";
 
 /** 定时关闭的预设时长；"0" 表示不限时 */
@@ -36,13 +32,14 @@ export const EXPIRY_OPTIONS = [
  *
  * 备注不在这里收集——它属于端口而非某次创建，建好后在卡片上随时可改。
  * 少一个输入框，主路径就只剩「填端口、按回车」。
+ *
+ * 提交后不等链接：校验通过条目就以「建立中」出现在列表里，等待进度与取消都在那张卡片上，
+ * 这里随即清空，可以接着映射下一个端口。
  */
 export function CreateTunnelForm() {
   const [port, setPort] = useState("");
   const [expiry, setExpiry] = useState("0");
   const create = useCreateTunnel();
-  const timeoutSecs = useUrlTimeoutSecs();
-  const waitingHint = useWaitingHint(create.isPending, timeoutSecs);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const portNumber = Number(port);
@@ -180,17 +177,13 @@ export function CreateTunnelForm() {
         </Button>
       </form>
 
-      {/* 等待期的进展提示：没有它，用户面对的是最长 30 秒不变的转圈 */}
-      {(waitingHint || portInvalid) && (
+      {portInvalid && (
         <p
-          className={cn(
-            "pl-1 text-xs",
-            portInvalid ? "text-destructive" : "text-muted-foreground",
-          )}
+          className="pl-1 text-xs text-destructive"
           role="status"
           aria-live="polite"
         >
-          {portInvalid ? "端口需在 1 – 65535 之间" : waitingHint}
+          端口需在 1 – 65535 之间
         </p>
       )}
     </div>

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/egoist/mygo"
 
@@ -24,17 +25,29 @@ func main() {
 	mygo.Bind(&Tunnels{a: a}, &System{a: a}, &Updates{a: a}, &Cloudflare{a: a})
 	mygo.BindAs("WebConsole", &WebConsole{a: a})
 
+	// 只跑一个实例：缩在托盘时再双击程序，应把已有窗口叫回来，而不是再起一个进程争同一份 state.json。
+	// `mygo generate` 时 MyGo 自己会放行。
+	if !mygo.App.RequestSingleInstanceLock() {
+		return // 运行中的实例会把自己的窗口叫到前台
+	}
+	mygo.App.OnSecondInstance(func([]string, string) { a.showMain() })
+
 	// 不变量 5：应用退出前必须回收所有 cloudflared 子进程。
-	// 关闭最后一个窗口也会走到这里——因此**不要注册 OnWindowAllClosed**，
-	// 以后加托盘时必须同时改这里。监听器在主线程上同步执行（注销 / 关机时也是），
-	// 杀进程是同步的系统调用，很快；漏掉的由 Job Object 在进程退出时兜底。
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.shutdown() })
+	// 关闭最后一个窗口（「关闭窗口时：退出」）、托盘菜单「退出」、更新重启、注销关机都走到这里——
+	// 因此**不要注册 OnWindowAllClosed**，缩到托盘靠隐藏窗口实现（tray.go）。
+	// 监听器在主线程上同步执行（注销 / 关机时也是），杀进程是同步的系统调用，很快；
+	// 漏掉的由 Job Object 在进程退出时兜底。quitting 先置位，主窗口的 OnClose 据此放行而不是缩到托盘。
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		a.quitting.Store(true)
+		a.shutdown()
+	})
+	mygo.App.OnQuitCanceled(func() { a.quitting.Store(false) })
 	mygo.App.WhenReady(func() {
 		a.start()
 		a.initUpdates()
 		// 开窗前套用上次选的外观，首屏就是对的颜色，不先闪一下系统色
 		mygo.Theme.SetSource(mygo.ThemeSource(normalizeTheme(a.registry.Prefs().Theme)))
-		mygo.NewWindow(mygo.WindowOptions{
+		a.main = mygo.NewWindow(mygo.WindowOptions{
 			Title:          "Easy Port",
 			URL:            "/",
 			Width:          960,
@@ -44,6 +57,8 @@ func main() {
 			TitleBarStyle:  mygo.TitleBarHidden,
 			TitleBarHeight: titleBarHeight,
 		})
+		a.guardClose(a.main)
+		a.makeTray()
 		go a.watchUpdates()
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -59,6 +74,10 @@ type app struct {
 	domains        *cloudflare.Service // 自有域名（Cloudflare API）
 	startupWarning string
 	upd            updates // 检查更新与自动更新（updates.go）
+
+	main     *mygo.Window // 主窗口，WhenReady 里创建后不再变
+	quitting atomic.Bool  // 退出已开始：主窗口的关闭不再改成缩到托盘（tray.go）
+	hasTray  atomic.Bool  // 托盘图标建好了；没建好时「缩到托盘」按退出处理，免得窗口找不回来
 }
 
 // start 释放引擎、读取配置、组装注册表与控制台。

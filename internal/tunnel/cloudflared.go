@@ -13,6 +13,7 @@ package tunnel
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -234,10 +235,10 @@ func (Cloudflared) CheckEngine() EngineStatus {
 
 // Spawn 为指定本机端口拉起一条 Quick Tunnel，等待并返回公网链接。
 //
-// 失败时会确保子进程被回收，不留孤儿进程（不变量 5）。
+// 失败或 ctx 取消时会确保子进程被回收，不留孤儿进程（不变量 5）。
 // 成功时调用方负责 Wait（由注册表的监视 goroutine 承担）。
-func (Cloudflared) Spawn(port uint16) (*Spawned, error) {
-	return spawnCmd(command(program(),
+func (Cloudflared) Spawn(ctx context.Context, port uint16) (*Spawned, error) {
+	return spawnCmd(ctx, command(program(),
 		"tunnel",
 		"--url", "http://localhost:"+strconv.Itoa(int(port)),
 		// 关掉自动更新，避免运行期间进程被替换
@@ -253,7 +254,7 @@ func (Cloudflared) Spawn(port uint16) (*Spawned, error) {
 // 转发规则（hostname → localhost:端口）已在绑定时写到云端，这里只负责连上边缘。
 // Token 经环境变量 TUNNEL_TOKEN 传入而不是 --token：命令行在任务管理器等处人人可见，环境变量不会。
 // Named Tunnel 不打印链接，以 stderr 出现 "Registered tunnel connection" 视为可用。
-func (Cloudflared) SpawnNamed(token, hostname string) (*Spawned, error) {
+func (Cloudflared) SpawnNamed(ctx context.Context, token, hostname string) (*Spawned, error) {
 	cmd := command(program(),
 		"tunnel",
 		"--no-autoupdate",
@@ -261,16 +262,16 @@ func (Cloudflared) SpawnNamed(token, hostname string) (*Spawned, error) {
 		"run",
 	)
 	cmd.Env = append(os.Environ(), "TUNNEL_TOKEN="+token)
-	return spawnNamedCmd(cmd, hostname)
+	return spawnNamedCmd(ctx, cmd, hostname)
 }
 
 // namedReadyMarker 是 cloudflared 与边缘建立首条连接时打印的日志片段。
 const namedReadyMarker = "Registered tunnel connection"
 
 // spawnNamedCmd 是 SpawnNamed 的通用部分，便于测试用假引擎驱动。
-func spawnNamedCmd(cmd *exec.Cmd, hostname string) (*Spawned, error) {
+func spawnNamedCmd(ctx context.Context, cmd *exec.Cmd, hostname string) (*Spawned, error) {
 	u := "https://" + hostname
-	return spawnWith(cmd, func(line string) (string, bool) {
+	return spawnWith(ctx, cmd, func(line string) (string, bool) {
 		if strings.Contains(line, namedReadyMarker) {
 			return u, true
 		}
@@ -280,8 +281,8 @@ func spawnNamedCmd(cmd *exec.Cmd, hostname string) (*Spawned, error) {
 
 // spawnCmd 是 Spawn 的通用部分：拉起进程、绑 Job、从 stderr 等链接。
 // 独立出来便于测试用假引擎驱动同一条路径。
-func spawnCmd(cmd *exec.Cmd) (*Spawned, error) {
-	return spawnWith(cmd, func(line string) (string, bool) {
+func spawnCmd(ctx context.Context, cmd *exec.Cmd) (*Spawned, error) {
+	return spawnWith(ctx, cmd, func(line string) (string, bool) {
 		m := urlRe.FindString(line)
 		return m, m != ""
 	}, "cloudflared 未输出公网链接即退出", ErrURLTimeout)
@@ -289,7 +290,13 @@ func spawnCmd(cmd *exec.Cmd) (*Spawned, error) {
 
 // spawnWith 拉起进程、绑 Job，逐行读 stderr 直到 ready 认出「可用」并给出链接。
 // exitMsg 是进程提前退出时的说明，timeoutKind 是超时时的错误种类。
-func spawnWith(cmd *exec.Cmd, ready func(line string) (string, bool), exitMsg string, timeoutKind ErrorKind) (*Spawned, error) {
+//
+// ctx 只管「等待」这一段：等链接、等指标端口期间取消就杀掉进程返回 ErrCancelled；
+// 返回成功之后再取消 ctx 不影响进程，进程归注册表管。
+func spawnWith(ctx context.Context, cmd *exec.Cmd, ready func(line string) (string, bool), exitMsg string, timeoutKind ErrorKind) (*Spawned, error) {
+	if ctx.Err() != nil {
+		return nil, newErr(ErrCancelled)
+	}
 	// stdout 交给 exec 内部丢弃，防止管道写满导致子进程阻塞。
 	cmd.Stdout = io.Discard
 	// stderr 用自己的管道：exec 的 StderrPipe 会在 Wait 时被关闭，
@@ -346,14 +353,19 @@ func spawnWith(cmd *exec.Cmd, ready func(line string) (string, bool), exitMsg st
 		}
 	}()
 
+	// 放弃时先杀再 Wait：Wait 会回收进程句柄，也让上面的读取 goroutine 读到 EOF 退出。
+	abandon := func(err error) (*Spawned, error) {
+		cmd.Process.Kill()
+		cmd.Wait()
+		return nil, err
+	}
+
 	timer := time.NewTimer(URLTimeoutSecs * time.Second)
 	defer timer.Stop()
 	select {
 	case u, ok := <-urlCh:
 		if !ok {
-			cmd.Process.Kill()
-			cmd.Wait()
-			return nil, &Error{Kind: ErrSpawnFailed, Detail: exitMsg}
+			return abandon(&Error{Kind: ErrSpawnFailed, Detail: exitMsg})
 		}
 		sp := &Spawned{Cmd: cmd, PublicURL: u}
 		// 端口在链接之后才打印，这里短暂再等一下。
@@ -362,11 +374,13 @@ func spawnWith(cmd *exec.Cmd, ready func(line string) (string, bool), exitMsg st
 		case p := <-portCh:
 			sp.MetricsPort = p
 		case <-time.After(metricsPortTimeout):
+		case <-ctx.Done():
+			return abandon(newErr(ErrCancelled))
 		}
 		return sp, nil
 	case <-timer.C:
-		cmd.Process.Kill()
-		cmd.Wait()
-		return nil, &Error{Kind: timeoutKind, Secs: URLTimeoutSecs}
+		return abandon(&Error{Kind: timeoutKind, Secs: URLTimeoutSecs})
+	case <-ctx.Done():
+		return abandon(newErr(ErrCancelled))
 	}
 }

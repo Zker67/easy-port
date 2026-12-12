@@ -259,7 +259,7 @@ EASY_PORT_UPDATE_DIR='<临时目录>\new\windows-amd64' '<临时目录>\old\Easy
 | 首次启动比平时慢几秒 | 正在把内嵌引擎解压成 53 MB 的 `cloudflared.exe` 释放到 `engine/`，只发生一次；之后按大小比对跳过 |
 | 映射卡片不显示网页名字和图标 | 目标端口不是网页、2 秒内没响应、或页面没有 `<title>`。探测失败不影响隧道本身 |
 | 隧道创建后拿不到链接 | cloudflared 的链接输出在 stderr 而非 stdout，确认两路输出都被捕获 |
-| 应用退出后隧道仍存活 | 正常退出看 `main.go` 的 `OnBeforeQuit`（注意别注册 `OnWindowAllClosed`，否则关窗不退出）；**强制结束**看 Job Object 是否生效（`internal/tunnel/job_windows.go`，创建失败会打日志）。排查残留：`Get-Process cloudflared` |
+| 应用退出后隧道仍存活 | 先看设置「关闭窗口时」是否为「缩到托盘」——那样关窗本就不退出，右键托盘图标「退出」才会断开；正常退出看 `main.go` 的 `OnBeforeQuit`（注意别注册 `OnWindowAllClosed`，否则关窗不退出）；**强制结束**看 Job Object 是否生效（`internal/tunnel/job_windows.go`，创建失败会打日志）。排查残留：`Get-Process cloudflared` |
 | 链接可打开但页面报错 | 确认本机目标端口确有服务在监听，且监听地址不是仅 `127.0.0.1` 之外的受限接口 |
 | 窗口拖不动 | 标题栏缺 `.app-titlebar`（`--app-region: drag`），或被设了 `--app-region: no-drag` 的子元素占满 |
 | 标题栏内容被右上角按钮盖住 | 右侧没留 `--mygo-titlebar-inset-right`；窗口按钮是系统画的，页面只能让位 |

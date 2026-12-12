@@ -16,13 +16,14 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Hint } from "@/components/ui/tooltip";
 import { useAutostart, useSetAutostart } from "@/hooks/use-autostart";
+import { useCloseAction, useSetCloseAction } from "@/hooks/use-close-action";
 import {
   useSetUpdateSchedule,
   useUpdateSchedule,
 } from "@/hooks/use-update-schedule";
 import { Glide } from "@/lib/motion";
 import { SEGMENT_GROUP, SEGMENT_PILL, segmentItem } from "@/lib/segmented";
-import { openUrl } from "@/lib/system";
+import { openUrl, type CloseAction } from "@/lib/system";
 import {
   checkForUpdates,
   initUpdates,
@@ -43,43 +44,76 @@ import type { UpdateCheck } from "@/mygo";
 export function SettingsPage() {
   const autostart = useAutostart();
   const setAutostart = useSetAutostart();
+  const closeAction = useCloseAction();
+  const setCloseAction = useSetCloseAction();
 
   return (
     <div className="space-y-4">
       <GroupTitle icon={SlidersHorizontal} title="常规" />
       <Card>
-        <CardContent className="flex items-center justify-between gap-4 py-4">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex items-center gap-1.5">
-              <Label
-                htmlFor="autostart"
-                className="cursor-pointer text-sm font-medium"
-              >
-                开机自启
-              </Label>
-              {/* 两个「自动」容易混，这句必须留：它解释的是两个开关的关系。
-                  平时用不到，收进悬停提示，不常驻占一段 */}
-              <Hint label="只负责拉起应用。要让映射也自动建立，需在对应映射上开启「下次启动时自动映射」">
-                <button
-                  type="button"
-                  aria-label="开机自启与自动映射的关系"
-                  className="rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        <CardContent className="divide-y">
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                <Label
+                  htmlFor="autostart"
+                  className="cursor-pointer text-sm font-medium"
                 >
-                  <Info className="size-3.5" />
-                </button>
-              </Hint>
+                  开机自启
+                </Label>
+                {/* 两个「自动」容易混，这句必须留：它解释的是两个开关的关系。
+                    平时用不到，收进悬停提示，不常驻占一段 */}
+                <Hint label="只负责拉起应用。要让映射也自动建立，需在对应映射上开启「下次启动时自动映射」">
+                  <button
+                    type="button"
+                    aria-label="开机自启与自动映射的关系"
+                    className="rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Info className="size-3.5" />
+                  </button>
+                </Hint>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Windows 登录后自动启动 Easy Port
+              </p>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Windows 登录后自动启动 Easy Port
-            </p>
+            <Switch
+              id="autostart"
+              checked={autostart.data ?? false}
+              disabled={autostart.isPending || setAutostart.isPending}
+              onCheckedChange={(v) => setAutostart.mutate(v)}
+              aria-label="开机自启"
+            />
           </div>
-          <Switch
-            id="autostart"
-            checked={autostart.data ?? false}
-            disabled={autostart.isPending || setAutostart.isPending}
-            onCheckedChange={(v) => setAutostart.mutate(v)}
-            aria-label="开机自启"
-          />
+
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-medium">关闭窗口时</span>
+                <Hint label="缩到托盘：窗口藏起来，映射继续运行，单击托盘图标回来、右键可退出。退出：断开所有映射">
+                  <button
+                    type="button"
+                    aria-label="关闭窗口时的两种行为"
+                    className="rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Info className="size-3.5" />
+                  </button>
+                </Hint>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                缩到托盘时映射不断开
+              </p>
+            </div>
+            {closeAction.data && (
+              <Segmented
+                label="关闭窗口时"
+                options={CLOSE_ACTIONS}
+                value={closeAction.data}
+                disabled={setCloseAction.isPending}
+                onChange={(action) => setCloseAction.mutate(action)}
+              />
+            )}
+          </div>
         </CardContent>
       </Card>
 
@@ -125,6 +159,11 @@ function GroupTitle({
     </h2>
   );
 }
+
+const CLOSE_ACTIONS: { value: CloseAction; label: string }[] = [
+  { value: "tray", label: "缩到托盘" },
+  { value: "quit", label: "退出" },
+];
 
 const UPDATE_CHECKS: { value: UpdateCheck; label: string }[] = [
   { value: "off", label: "不自动检查" },

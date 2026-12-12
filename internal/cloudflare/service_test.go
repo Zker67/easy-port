@@ -5,6 +5,7 @@ package cloudflare
 // 解绑清理 / 删除清理 / 清理失败保留 等路径。
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -49,11 +50,11 @@ func (e *engine) start(u string) (*tunnel.Spawned, error) {
 	return &tunnel.Spawned{Cmd: cmd, PublicURL: u}, nil
 }
 
-func (e *engine) Spawn(uint16) (*tunnel.Spawned, error) {
+func (e *engine) Spawn(context.Context, uint16) (*tunnel.Spawned, error) {
 	return e.start("https://random-words.trycloudflare.com")
 }
 
-func (e *engine) SpawnNamed(token, hostname string) (*tunnel.Spawned, error) {
+func (e *engine) SpawnNamed(_ context.Context, token, hostname string) (*tunnel.Spawned, error) {
 	e.mu.Lock()
 	e.tokens = append(e.tokens, token)
 	e.mu.Unlock()

@@ -6,6 +6,7 @@ package web
 // 它们不是「覆盖率」，而是「这个功能凭什么敢挂到公网上」的证据。
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -23,10 +24,10 @@ import (
 
 type noEngine struct{}
 
-func (noEngine) Spawn(uint16) (*tunnel.Spawned, error) {
+func (noEngine) Spawn(context.Context, uint16) (*tunnel.Spawned, error) {
 	return nil, &tunnel.Error{Kind: tunnel.ErrEngineMissing}
 }
-func (noEngine) SpawnNamed(string, string) (*tunnel.Spawned, error) {
+func (noEngine) SpawnNamed(context.Context, string, string) (*tunnel.Spawned, error) {
 	return nil, &tunnel.Error{Kind: tunnel.ErrEngineMissing}
 }
 func (noEngine) CheckEngine() tunnel.EngineStatus { return tunnel.EngineStatus{} }

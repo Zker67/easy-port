@@ -7,6 +7,8 @@
 
 ## A. `TunnelStatus::Starting` 定义了但从未被使用
 
+> 2026-12-12 已做：见 [2026-12-12-start-flow-and-tray](../2026-12-12-start-flow-and-tray/00-overview.md)。
+
 `provider.rs:13` 定义了 `Starting`，`registry.rs` 的活跃判定、`tunnel-api.ts` 的类型、
 `tunnel-card.tsx:24` 的状态样式**都为它做了处理**，但**没有任何代码产生这个状态**——
 `commands.rs` 的 `establish` 是拿到链接后才 `insert`，插入时直接就是 `Running`。
@@ -19,6 +21,8 @@
 但应在 `provider.rs` 加注释说明 `Starting` 当前为预留状态，避免后人误以为是 bug。
 
 ## B. 端口探测只覆盖 `127.0.0.1`
+
+> 2026-12-12 已做：见 [2026-12-12-start-flow-and-tray](../2026-12-12-start-flow-and-tray/00-overview.md)。
 
 见 [02-copy-and-errors.md](./02-copy-and-errors.md) 的 2-2。
 文案层面的缓解属于本计划；真正修准（探测 `::1` / 枚举监听地址）属于行为改动。

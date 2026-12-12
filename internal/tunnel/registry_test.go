@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -195,7 +196,7 @@ func Test设置自动重连会落盘(t *testing.T) {
 func Test进程意外退出会被标记为失败态(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
 	sp := spawnDummy(t)
-	ins := r.Insert(runningTunnel(19001, nowText()), sp, "")
+	ins := insertRunning(r, runningTunnel(19001, nowText()), sp)
 	if ins.Status.Kind != StatusRunning {
 		t.Fatal("应为 running")
 	}
@@ -217,7 +218,7 @@ func Test进程意外退出会被标记为失败态(t *testing.T) {
 // 用户主动断开时，监视 goroutine 不能把它误报成崩溃。
 func Test主动停止不会被误报为崩溃(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
-	ins := r.Insert(runningTunnel(19002, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19002, nowText()), spawnDummy(t))
 	if err := r.Stop(ins.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func Test主动停止不会被误报为崩溃(t *testing.T) {
 func Test配置与计数跨重启保留且链接不落盘(t *testing.T) {
 	dir := t.TempDir()
 	r := newTestRegistry(t, dir)
-	ins := r.Insert(runningTunnel(19003, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19003, nowText()), spawnDummy(t))
 	r.SetAutoStart(ins.ID, true)
 	r.ShutdownAll()
 
@@ -256,7 +257,7 @@ func Test配置与计数跨重启保留且链接不落盘(t *testing.T) {
 // 定时关闭到点后应断开隧道，且状态是「已断开」而非「意外退出」。
 func Test定时关闭到点后断开且不误报为崩溃(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
-	ins := r.Insert(runningTunnel(19004, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19004, nowText()), spawnDummy(t))
 	deadline, err := r.SetExpiryAfter(ins.ID, 300*time.Millisecond)
 	if err != nil || deadline == nil {
 		t.Fatal(err)
@@ -277,7 +278,7 @@ func Test定时关闭到点后断开且不误报为崩溃(t *testing.T) {
 // 取消定时后不应再保留到期时刻，旧定时器也不会再触发。
 func Test取消定时会清掉到期时刻(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
-	ins := r.Insert(runningTunnel(19005, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19005, nowText()), spawnDummy(t))
 	r.SetExpiryAfter(ins.ID, 300*time.Millisecond)
 	if d, err := r.SetExpiry(ins.ID, nil); err != nil || d != nil {
 		t.Fatal("取消应返回 nil")
@@ -295,10 +296,12 @@ func Test取消定时会清掉到期时刻(t *testing.T) {
 // 复用同 id 重建后，旧定时器到点不能误杀新隧道。
 func Test复用条目会作废旧定时器(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
-	ins := r.Insert(runningTunnel(19011, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19011, nowText()), spawnDummy(t))
 	r.SetExpiryAfter(ins.ID, 300*time.Millisecond)
 	r.Stop(ins.ID)
-	r.Insert(runningTunnel(19011, nowText()), spawnDummy(t), ins.ID)
+	if _, err := r.Establish(19011, nil, ins.ID); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(700 * time.Millisecond)
 	if k := r.List()[0].Status.Kind; k != StatusRunning {
 		t.Fatalf("旧定时器误杀了重建的隧道：%s", k)
@@ -318,7 +321,7 @@ func Test非活跃隧道不能设定定时(t *testing.T) {
 // 归档只影响非活跃条目；归档后记录仍在（历史页可见），不是删除。
 func Test归档保留运行中的映射且不删除记录(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
-	running := r.Insert(runningTunnel(19007, "2026-01-02T00:00:00Z"), spawnDummy(t), "")
+	running := insertRunning(r, runningTunnel(19007, "2026-01-02T00:00:00Z"), spawnDummy(t))
 	stopped := addStopped(r, 19008, "2026-01-01T00:00:00Z")
 
 	if n := r.ArchiveInactive(); n != 1 {
@@ -366,7 +369,7 @@ func Test归档已关闭跳过收藏项(t *testing.T) {
 
 func Test活跃映射不能归档(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
-	ins := r.Insert(runningTunnel(19009, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19009, nowText()), spawnDummy(t))
 	if err := r.SetArchived(ins.ID, true); !errors.Is(err, &Error{Kind: ErrTunnelStillActive}) {
 		t.Fatalf("got %v", err)
 	}
@@ -387,7 +390,10 @@ func Test归档状态跨重启保留且重连会取消归档(t *testing.T) {
 	if !old.Archived {
 		t.Fatal("归档应跨重启保留")
 	}
-	got := re.Insert(runningTunnel(19010, nowText()), spawnDummy(t), old.ID)
+	got, err := re.Establish(19010, nil, old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got.Archived || !got.Favorite || !slices.Equal(got.Tags, []string{"常用"}) || got.ID != old.ID {
 		t.Fatalf("重连应取消归档并保留收藏与标签：%+v", got)
 	}
@@ -401,7 +407,7 @@ func Test归档状态跨重启保留且重连会取消归档(t *testing.T) {
 func Test移除的记录不再落盘(t *testing.T) {
 	dir := t.TempDir()
 	r := newTestRegistry(t, dir)
-	ins := r.Insert(runningTunnel(19012, nowText()), spawnDummy(t), "")
+	ins := insertRunning(r, runningTunnel(19012, nowText()), spawnDummy(t))
 	if err := r.Remove(ins.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -447,14 +453,19 @@ func Test端口没有服务时拒绝建立(t *testing.T) {
 	}
 }
 
-func Test引擎没给链接就退出时报启动失败(t *testing.T) {
+// 失败的条目留在列表里写明原因：建立一开始就占了位，失败后转失败态、可一键重试，而不是静默消失。
+func Test引擎没给链接就退出时报启动失败并留下失败态(t *testing.T) {
 	r := newTestRegistry(t, t.TempDir())
 	r.provider = fakeProvider{mode: "exit-early"}
 	if _, err := r.Create(3000, nil, nil); KindOf(err) != ErrSpawnFailed {
 		t.Fatalf("got %v", err)
 	}
-	if len(r.List()) != 0 {
-		t.Fatal("失败不应登记")
+	list := r.List()
+	if len(list) != 1 || list[0].Status.Kind != StatusFailed || !strings.Contains(list[0].Status.Message, "未输出公网链接") {
+		t.Fatalf("失败应留下失败态并写明原因：%+v", list)
+	}
+	if r.Counts().TotalCreated != 0 || r.Counts().Active != 0 {
+		t.Fatalf("失败不计入累计与活跃：%+v", r.Counts())
 	}
 }
 
@@ -477,7 +488,7 @@ func Test恢复失败的条目留在列表并标注原因(t *testing.T) {
 func Test找不到引擎时报未安装(t *testing.T) {
 	SetSidecar("")
 	t.Setenv("PATH", t.TempDir())
-	_, err := Cloudflared{}.Spawn(3000)
+	_, err := Cloudflared{}.Spawn(context.Background(), 3000)
 	if KindOf(err) != ErrEngineMissing {
 		t.Fatalf("got %v", err)
 	}

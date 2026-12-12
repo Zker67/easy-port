@@ -15,6 +15,7 @@ import {
   useAutoStartFlags,
   useEngineStatus,
   useRestoreOnLaunch,
+  useStartOutcomes,
   useTunnelCounts,
   useTunnelMetrics,
   useTunnels,
@@ -38,6 +39,8 @@ export default function App() {
 
   const ready = engine.data?.available === true;
   const items = tunnels.data ?? [];
+  // 点「映射」后条目先以建立中出现，结果出来时在这里提示
+  useStartOutcomes(items);
   const flags = autoStartFlags.data ?? {};
   const activeCount = counts.data?.active ?? 0;
 

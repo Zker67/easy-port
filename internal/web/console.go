@@ -287,7 +287,7 @@ func (s *Service) Start() (View, error) {
 	c.server = srv
 	c.mu.Unlock()
 
-	sp, err := s.provider.Spawn(port)
+	sp, err := s.provider.Spawn(context.Background(), port)
 	if err != nil {
 		// 隧道建立失败时必须把刚起的服务停掉，
 		// 否则会留下一个「监听着但外部访问不到」的半死状态

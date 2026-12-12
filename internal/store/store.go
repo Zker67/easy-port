@@ -130,6 +130,8 @@ type Prefs struct {
 	UpdateCheck string `json:"updateCheck,omitempty"`
 	// UpdateInterval 是定时检查的间隔小时数：1 / 6 / 24，缺省按 24。
 	UpdateInterval int `json:"updateInterval,omitempty"`
+	// CloseAction 是关闭主窗口时的行为：tray（缩到托盘，映射继续运行）/ quit（退出），缺省按 quit。
+	CloseAction string `json:"closeAction,omitempty"`
 }
 
 // Default 返回空状态。

@@ -2,7 +2,7 @@ package tunnel
 
 // 探测被映射的本机服务的站点信息（网页标题与 favicon）。
 //
-// 只访问 127.0.0.1:<port>，不碰公网链接（不变量 9）——公网请求会绕一圈 Cloudflare，
+// 只访问本机回环（127.0.0.1 或 [::1]）上的 <port>，不碰公网链接（不变量 9）——公网请求会绕一圈 Cloudflare，
 // 既慢又会在边缘留下访问记录。跳转与图标地址同样只允许本机回环。
 //
 // 拿不到就返回 nil：映射的目标未必是网页（可能是 API、WebSocket、静态文件服务），
@@ -12,15 +12,49 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+// dialTimeout 是探测端口是否有服务的连接超时。本机连接要么立刻成功，要么就是没有服务。
+const dialTimeout = 300 * time.Millisecond
+
+// loopbackHosts 是探测顺序：同时有服务时优先 IPv4。
+var loopbackHosts = [...]string{"127.0.0.1", "::1"}
+
+// loopbackHost 返回本机端口在哪个回环地址上有服务，都连不上时返回空串。
+//
+// 两个地址都要试：Node 程序 listen("localhost") 在 Windows 上只绑 ::1（Vite 默认配置就是这样），
+// 只连 127.0.0.1 会把它误判成「没有服务」。两个地址并发连，最多等一个 dialTimeout。
+// 这只决定预检与站点探测连哪里；cloudflared 的转发目标仍是 localhost，它自己会两个地址都试。
+func loopbackHost(port uint16) string {
+	var ok [len(loopbackHosts)]bool
+	var wg sync.WaitGroup
+	for i, host := range loopbackHosts {
+		wg.Go(func() {
+			c, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))), dialTimeout)
+			if err == nil {
+				c.Close()
+				ok[i] = true
+			}
+		})
+	}
+	wg.Wait()
+	for i, host := range loopbackHosts {
+		if ok[i] {
+			return host
+		}
+	}
+	return ""
+}
 
 // probeTimeout 是单次探测的超时。本机请求应当很快，给足 2 秒已很宽松。
 const probeTimeout = 2 * time.Second
@@ -72,7 +106,11 @@ var probeClient = &http.Client{
 //
 // 任何失败都返回 nil——目标未必是网页，探测不到属正常情况。
 func ProbeSite(port uint16) *SiteInfo {
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	host := loopbackHost(port)
+	if host == "" {
+		return nil
+	}
+	base := "http://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
 	resp, err := probeClient.Get(base)
 	if err != nil {
 		return nil
